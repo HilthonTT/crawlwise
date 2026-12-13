@@ -37,24 +37,28 @@ class Scheduler:
         self._counter = itertools.count()
         self.dupes = DupeFilter()
         self.max_depth = max_depth
-        self.allowed_domains = allowed_domains
+        # Hostnames from urlsplit are lower-case with no trailing dot; match that form.
+        self.allowed_domains = (
+            [d.strip().strip(".").lower() for d in allowed_domains] if allowed_domains else None
+        )
         self.max_pages = max_pages
         self.scheduled = 0
         
     def _domain_ok(self, url: str) -> bool:
         if not self.allowed_domains:
             return True
-        host = urlsplit(url).hostname or ""
+        host = (urlsplit(url).hostname or "").rstrip(".")
         return any(host == d or host.endswith("." + d) for d in self.allowed_domains)
     
     def enqueue(self, request: Request) -> bool:
         """Queue a request; return ``False`` if a limit or the duplicate filter rejects it."""
-        is_retry = request.meta.get("retry_times", 0) > 0
+        is_retry = (request.meta.get("retry_times") or 0) > 0
         if not is_retry and self.max_pages is not None and self.scheduled >= self.max_pages:
             return False
         if request.depth > self.max_depth or not self._domain_ok(request.url):
             return False
-        if not self.dupes.allow(request):
+        # A retry has the fingerprint of the attempt that failed: the filter would drop it.
+        if not is_retry and not self.dupes.allow(request):
             return False
         heapq.heappush(self._heap, (-request.priority, next(self._counter), request))
         if not is_retry:
