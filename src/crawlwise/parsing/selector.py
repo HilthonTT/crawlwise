@@ -119,6 +119,60 @@ class Selector:
                 if best is not None and score > ADAPTIVE_THRESHOLD:
                     found = [best]
         return SelectorList(Selector(root=e, url=self.url) for e in found)
+    
+    @property
+    def text(self) -> str:
+        """All text inside the element, whitespace collapsed."""
+        return " ".join(self.root.text_content().split())
+    
+    @property
+    def attrib(self) -> dict[str, str]:
+        return dict(self.root.attrib)
+    
+    @property
+    def html(self) -> str:
+        """Outer HTML of the element."""
+        return lxml_html.tostring(self.root, encoding="unicode")
+    
+    def links(self) -> list[str]:
+        """Absolute http(s) links under this element (mailto:, javascript: etc. dropped)."""
+        urls = (urljoin(self.url, a.get("href").strip()) for a in self.root.iter("a") if a.get("href"))
+        return [u for u in urls if urlsplit(u).scheme in ("http", "https")]
+    
+    def find_similar(self, threshold: float = 0.6) -> SelectorList:
+        """Other elements on the page shaped like this one (e.g. the other product cards)."""
+        fp = fingerprint(self.root)
+        page = self.root.getroottree().getroot()
+        matches = [
+            e
+            for e in page.iter(self.root.tag)
+            if e is not self.root and similarity(fp, e, ignore_text=True) >= threshold
+        ]
+        return SelectorList(Selector(root=e, url=self.url) for e in matches)
+
+    def __repr__(self) -> str:
+        return f"<Selector {self.root.tag} {self.text[:40]!r}>"
         
 class SelectorList(list[Selector]):
     """A list of selectors with Scrapy-style chainable helpers."""
+
+    def css(self, query: str) -> SelectorList:
+        return SelectorList(m for s in self for m in s.css(query))
+
+    def xpath(self, query: str) -> SelectorList:
+        return SelectorList(m for s in self for m in s.xpath(query))
+
+    def get(self, default: str | None = None) -> str | None:
+        """Text of the first element, or ``default``."""
+        return self[0].text if self else default
+
+    def getall(self) -> list[str]:
+        """Text of every element."""
+        return [s.text for s in self]
+
+    def attr(self, name: str, default: str | None = None) -> str | None:
+        """Attribute of the first element, or ``default``."""
+        return self[0].attrib.get(name, default) if self else default
+
+    def __iter__(self) -> Iterator[Selector]:
+        return super().__iter__()
