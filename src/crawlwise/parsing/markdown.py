@@ -35,7 +35,7 @@ def clean(root: HtmlElement, only_main: bool = True) -> None:
             if el.getparent() is not None:
                 el.drop_tree()
             continue
-        marker = f"{el.get("class", "")} {el.get("id", "")}".lower()
+        marker = f"{el.get('class', '')} {el.get('id', '')}".lower()
         drop = (
             el.tag in DROP_TAGS
             or (only_main and el.tag in BOILERPLATE_TAGS)
