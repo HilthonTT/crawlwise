@@ -24,7 +24,7 @@ class AdaptiveStore:
     """
     
     def __init__(self, path: str | Path = ".crawlwise_adaptive.json") -> None:
-        self.path = path
+        self.path = Path(path)
         try:
             self.data: dict[str, dict[str, dict[str, Any]]] = json.loads(self.path.read_text("utf-8"))
         except (FileNotFoundError, ValueError):
