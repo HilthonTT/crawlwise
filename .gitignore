@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# crawlwise adaptive-selector fingerprints
+.crawlwise_adaptive.json
