@@ -30,11 +30,13 @@ def canonicalize_url(url: str) -> str:
 class Request:
     """A URL to fetch and the callback that will parse the result.
 
-    ``fetcher`` selects the downloader: ``"http"`` (fast, no JavaScript) or
-    ``"browser"`` (Playwright). ``meta`` carries data between callbacks.
+    ``callback`` receives the :class:`Response`. ``fetcher`` selects the downloader:
+    ``"http"`` (fast, no JavaScript) or ``"browser"`` (Playwright). ``meta`` carries
+    data between callbacks.
     """
     
     url: str
+    callback: Callable[..., Any] | None = None
     method: str = "GET"
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes | None = None
