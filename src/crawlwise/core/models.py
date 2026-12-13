@@ -44,7 +44,7 @@ class Request:
     priority: int = 0
     depth: int = 0
     dont_filter: bool = False
-    fetcher: str= "http"
+    fetcher: str = "http"
     
     @classmethod
     def post_json(cls, url: str, payload: Any, **kwargs: Any) -> Request:
@@ -113,7 +113,7 @@ class Response:
     
     @cached_property
     def selector(self) -> Selector:
-        """A :class:`~aiscrape.parsing.Selector` over the page, built once."""
+        """A :class:`~crawlwise.parsing.Selector` over the page, built once."""
         from ..parsing.selector import Selector  # deferred: parsing is optional for API crawls
 
         return Selector(self.text, url=self.url)
