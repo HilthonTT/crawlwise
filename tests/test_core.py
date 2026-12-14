@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import httpx
@@ -147,3 +148,38 @@ def test_url_helpers() -> None:
 
     assert url_host("HTTPS://Api.Example:8443/x?y") == "api.example:8443"
     assert url_origin("HTTPS://Api.Example:8443/x?y") == "https://api.example:8443"
+
+
+# --- engine: retries ------------------------------------------------
+
+
+class Pages(Spider):
+    """Page 0 links to pages 1..5; each page gives one item."""
+
+    name = "pages"
+    start_urls = ["https://site.example/0"]
+
+    def parse(self, response: Any) -> Any:
+        n = int(response.url.rsplit("/", 1)[1])
+        yield {"n": n}
+        if n == 0:
+            for i in range(1, 6):
+                yield response.follow(f"/{i}")
+
+
+def test_retries_wait_for_their_backoff() -> None:
+    from otakrawl.downloader import RetryMiddleware
+
+    calls: list[float] = []
+
+    def flaky(request: Any) -> Any:
+        calls.append(time.perf_counter())
+        return html_reply("busy", 503) if len(calls) == 1 else html_reply("ok")
+
+    spider = Pages()
+    spider.start_urls = ["https://site.example/9"]
+    fetcher = FakeFetcher(flaky)
+    items, engine = run_spider(spider, fetcher, middlewares=[RetryMiddleware(backoff=0.2)])
+    assert [i["n"] for i in items] == [9]
+    assert engine.stats["retries"] == 1
+    assert calls[1] - calls[0] >= 0.2 * 0.75  # backoff with -25% jitter at most

@@ -16,6 +16,7 @@ from otakrawl.downloader import (
     DefaultHeadersMiddleware,
     FetcherRouter,
     HttpFetcher,
+    RetryMiddleware,
     RobotsTxtMiddleware,
 )
 from otakrawl.downloader.middlewares import DEFAULT_USER_AGENT, robots
@@ -175,6 +176,19 @@ def test_robots_is_fetched_once_with_a_real_user_agent(monkeypatch: pytest.Monke
     assert [r is None for r in results] == [True, False, True]
     assert len(seen) == 1
     assert seen[0].headers["user-agent"] == DEFAULT_USER_AGENT
+
+
+def test_retry_backoff_grows_and_is_capped() -> None:
+    mw = RetryMiddleware(max_retries=10, backoff=1.0, max_backoff=4.0)
+    request = Request("https://site.example/")
+    delays = []
+    for _ in range(4):
+        retry = mw._retry(request)
+        assert retry is not None
+        delays.append(retry.meta["retry_delay"])
+        request = retry
+    assert 0.75 <= delays[0] <= 1.25 and 1.5 <= delays[1] <= 2.5
+    assert all(d <= 4.0 * 1.25 for d in delays)
 
 
 # --- HttpFetcher limits -------------------------------------------------------------------

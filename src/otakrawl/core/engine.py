@@ -84,11 +84,19 @@ class Engine:
         self.fetcher = fetcher or FetcherRouter()
         self.stats: Counter[str] = Counter()
         self.items: list[Item] = []
-        self._wakeup = asyncio.Event()
+        self._cond: asyncio.Condition | None = None
         self._active = 0
+        self._delayed: dict[asyncio.Task[None], Request] = {}
+
+    @property
+    def _wake(self) -> asyncio.Condition:
+        if self._cond is None:
+            raise RuntimeError("the engine is not running")
+        return self._cond
 
     async def run(self) -> list[Item]:
         """Run the crawl and return every item that survived the pipelines."""
+        self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
         try:
             for p in self.pipelines:
@@ -97,7 +105,11 @@ class Engine:
             for req in self.spider.start_requests():
                 self.scheduler.enqueue(req)
             workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
-            await asyncio.gather(*workers)
+            try:
+                await asyncio.gather(*workers)
+            finally:
+                for w in workers:
+                    w.cancel()
         finally:
             await self._shutdown(opened)
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
@@ -105,6 +117,9 @@ class Engine:
 
     async def _shutdown(self, pipelines: list[Pipeline]) -> None:
         """Close every opened pipeline, the middlewares and the fetcher, even if one of them fails."""
+        for task in list(self._delayed):  # retries still waiting for their backoff
+            task.cancel()
+        self._delayed.clear()
         error: BaseException | None = None
         for p in pipelines:
             try:
@@ -127,21 +142,16 @@ class Engine:
             raise error
 
     async def _worker(self) -> None:
+        wake = self._wake
         while True:
-            request = self.scheduler.next_request()
-            if request is None:
-                # Queue empty and nobody busy: nothing can add work any more.
-                if self._active == 0:
-                    self._wakeup.set()
-                    return
-                self._wakeup.clear()
-                # The timeout guards against a missed wake-up.
-                try:
-                    await asyncio.wait_for(self._wakeup.wait(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            self._active += 1
+            async with wake:
+                while (request := self.scheduler.next_request()) is None:
+                    # Queue empty, nobody busy, no retry pending: nothing can add work any more.
+                    if self._active == 0 and not self._delayed:
+                        wake.notify_all()
+                        return
+                    await wake.wait()
+                self._active += 1
             try:
                 await self._process(request)
             except ResponseSkipped as exc:
@@ -150,9 +160,10 @@ class Engine:
             except Exception as exc:  # one bad page must not stop the crawl
                 self.stats["errors"] += 1
                 log.warning("Error on %s: %r", request.url, exc)
-            finally:
-                self._active -= 1
-                self._wakeup.set()
+            # Not reached on cancellation: the crawl is stopping, the count no longer matters.
+            self._active -= 1
+            async with wake:
+                wake.notify_all()
 
     async def _process(self, request: Request) -> None:
         response: Response | None = None
@@ -169,7 +180,7 @@ class Engine:
                 for mw in reversed(self.middlewares):
                     retry = await mw.process_exception(request, exc)
                     if retry is not None:
-                        self._reschedule(retry, reason=repr(exc))
+                        await self._reschedule(retry, reason=repr(exc))
                         return
                 raise
             self.stats["pages"] += 1
@@ -178,7 +189,7 @@ class Engine:
         for mw in reversed(self.middlewares[:ran]):
             result = await mw.process_response(request, response)
             if isinstance(result, Request):
-                self._reschedule(result, reason=f"status {response.status}")
+                await self._reschedule(result, reason=f"status {response.status}")
                 return
             response = result
         if response.status >= 400:
@@ -194,15 +205,37 @@ class Engine:
         async for output in self._iterate(callback(response)):
             await self._handle_output(output)
 
-    def _enqueue(self, request: Request) -> bool:
-        """Queue a request and wake idle workers, which would otherwise wait for a poll."""
+    async def _enqueue(self, request: Request) -> bool:
+        """Queue a request and wake an idle worker."""
         if not self.scheduler.enqueue(request):
             return False
-        self._wakeup.set()
+        async with self._wake:
+            self._wake.notify()
         return True
 
-    def _reschedule(self, request: Request, reason: str) -> None:
-        if self._enqueue(request):
+    async def _reschedule(self, request: Request, reason: str) -> None:
+        """Queue a retry, after ``meta["retry_delay"]`` seconds if the retry middleware set one."""
+        delay = float(request.meta.pop("retry_delay", 0) or 0)
+        if delay <= 0:
+            await self._enqueue_retry(request, reason)
+            return
+        task = asyncio.create_task(self._enqueue_later(request, delay, reason))
+        self._delayed[task] = request
+
+    async def _enqueue_later(self, request: Request, delay: float, reason: str) -> None:
+        try:
+            await asyncio.sleep(delay)
+            await self._enqueue_retry(request, reason)
+        finally:
+            task = asyncio.current_task()
+            if task is not None:
+                self._delayed.pop(task, None)
+            # Idle workers re-check: this may have been the last thing they were waiting for.
+            async with self._wake:
+                self._wake.notify_all()
+
+    async def _enqueue_retry(self, request: Request, reason: str) -> None:
+        if await self._enqueue(request):
             self.stats["retries"] += 1
             log.debug("Retrying %s (%s)", request.url, reason)
         else:
@@ -228,7 +261,7 @@ class Engine:
 
     async def _handle_output(self, output: Any) -> None:
         if isinstance(output, Request):
-            if self._enqueue(output):
+            if await self._enqueue(output):
                 self.stats["scheduled"] += 1
             return
         if isinstance(output, (list, tuple)):  # an async generator may yield a list too

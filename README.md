@@ -307,9 +307,10 @@ Built in:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
   the host's `site_delays` entry, and waits out any `Retry-After`.
-- **`RetryMiddleware(max_retries=2)`**: retries `408`, `429`, `500`, `502`, `503`, `504`, `522`,
-  `524` and network errors, at a slightly lower priority. The attempt count is in
-  `meta["retry_times"]`.
+- **`RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)`**: retries `408`, `429`,
+  `500`, `502`, `503`, `504`, `522`, `524` and network errors, at a slightly lower priority, after
+  an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is
+  in `meta["retry_times"]`.
 
 ## Item pipelines
 

@@ -31,6 +31,8 @@ All notable changes to otakrawl are listed here. The format follows
   run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
   are stored in `.otakrawl_adaptive.json`.
 - New logo and banner.
+- `RetryMiddleware` waits with exponential backoff between attempts (`backoff`, `max_backoff`).
+- Idle engine workers wait on a condition instead of polling every second.
 - **robots.txt follows RFC 9309 on errors:** a `5xx`, a `429` or a network error now disallows
   the site (`meta["robots_unreachable"]`) and is retried after `unreachable_retry` seconds;
   before, it allowed everything. robots.txt is fetched over one shared client with the crawler's

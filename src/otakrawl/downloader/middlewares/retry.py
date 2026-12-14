@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import random
 
 import httpx
 
@@ -9,12 +10,27 @@ from .base import BaseMiddleware
 
 
 class RetryMiddleware(BaseMiddleware):
-    """Re-schedule requests that failed with a temporary status or a network error."""
+    """Re-schedule requests that failed with a temporary status or a network error.
+
+    Each retry waits longer than the last: ``backoff * 2 ** n`` seconds (n = 0, 1, ...),
+    capped at ``max_backoff`` and with +/-25% jitter, so that many failed requests
+    do not all come back at once. The wait is passed to the engine as
+    ``meta["retry_delay"]``. A server's ``Retry-After`` is honoured separately,
+    by :class:`AutoThrottleMiddleware`.
+    """
 
     RETRY_CODES = frozenset({408, 429, 500, 502, 503, 504, 522, 524})
 
-    def __init__(self, max_retries: int = 2) -> None:
+    def __init__(self, max_retries: int = 2, backoff: float = 1.0, max_backoff: float = 60.0) -> None:
         self.max_retries = max_retries
+        self.backoff = backoff
+        self.max_backoff = max_backoff
+
+    def delay_for(self, tries: int) -> float:
+        """Seconds to wait before retry number ``tries + 1``."""
+        if self.backoff <= 0:
+            return 0.0
+        return min(self.max_backoff, self.backoff * 2**tries) * random.uniform(0.75, 1.25)
 
     def _retry(self, request: Request) -> Request | None:
         tries = request.meta.get("retry_times") or 0
@@ -24,7 +40,7 @@ class RetryMiddleware(BaseMiddleware):
         return dataclasses.replace(
             request,
             headers=dict(request.headers),
-            meta={**request.meta, "retry_times": tries + 1},
+            meta={**request.meta, "retry_times": tries + 1, "retry_delay": self.delay_for(tries)},
             priority=request.priority - 1,
             dont_filter=True,
         )
