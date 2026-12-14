@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "otakrawl"
 dynamic = ["version"]
-description = "Async web-crawling framework with adaptive selectors, LLM-ready Markdown and Claude-powered extraction."
+description = "Async web-crawling framework for anime and manga sites, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -75,7 +75,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
+"tests/*" = ["E501"]  # fixtures hold real API data, Japanese titles included
 
 [tool.mypy]
 python_version = "3.10"

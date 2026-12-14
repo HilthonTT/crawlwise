@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/brand/banner.png" alt="otakrawl" width="820"></p>
 
-<p align="center">An async web-crawling framework for Python, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.</p>
+<p align="center">An async web-crawling framework for anime and manga sites, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.</p>
 
 <p align="center">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-ee4c9b?style=flat-square&logo=python&logoColor=white">
@@ -9,8 +9,12 @@
 </p>
 
 otakrawl fetches pages, finds what you want in them, and gives it back in a form you or a
-language model can use. It is built on [httpx](https://www.python-httpx.org/) and
-[lxml](https://lxml.de/).
+language model can use. It knows the anime and manga databases, AniList, MyAnimeList (through
+Jikan), Kitsu and MangaDex, and turns any of them, or a fan site, into records of one shape. It is
+built on [httpx](https://www.python-httpx.org/) and [lxml](https://lxml.de/).
+
+- **Anime and manga built in:** search, seasons, the airing schedule, new manga chapters and
+  public watch lists, merged across sources by MyAnimeList and AniList IDs.
 
 - **Selectors that survive redesigns:** when a site renames its classes, otakrawl finds the
   element again by its shape.
@@ -22,14 +26,14 @@ language model can use. It is built on [httpx](https://www.python-httpx.org/) an
   fetched again in headless Chromium.
 
 > [!NOTE]
-> otakrawl is in **early alpha**. Working today: parsing, the site mapper, request/response
-> models, spiders, the scheduler, fetchers, downloader middlewares and item pipelines.
-> Not written yet: the crawl engine that ties them together, the CLI and AI extraction.
+> otakrawl is in **early alpha**: the API may change between releases.
 
 ## Contents
 
 - [Install](#install)
 - [Quick tour](#quick-tour)
+- [Anime and manga](#anime-and-manga)
+- [Command line](#command-line)
 - [Parsing](#parsing)
 - [Mapping a site](#mapping-a-site)
 - [Spiders, requests and responses](#spiders-requests-and-responses)
@@ -52,7 +56,7 @@ Optional extras:
 | Extra     | Adds                                    | For                                   |
 | --------- | --------------------------------------- | ------------------------------------- |
 | `browser` | [Playwright](https://playwright.dev/python/) | `BrowserFetcher` and escalation of blocked pages |
-| `ai`      | [anthropic](https://pypi.org/project/anthropic/) | Claude-powered extraction (coming) |
+| `ai`      | [anthropic](https://pypi.org/project/anthropic/) | Claude-powered extraction (`AIExtractor`, `BrowserAgent`) |
 | `all`     | both of the above                       |                                       |
 
 ```bash
@@ -81,6 +85,73 @@ md = to_markdown(html, base_url="https://example.com/post/1")
 data = structured_data(html)
 products = find_types(data["json_ld"], "Product")
 ```
+
+## Anime and manga
+
+`otakrawl.sources.anime` gives every source the same record: `title`, `title_english`,
+`title_native`, `kind` (`anime` or `manga`), `format`, `status`, `episodes`, `chapters`, `year`,
+`score` (0-100 everywhere), `genres`, `studios`, `authors`, `cover_url`, `url`, `ids` and more
+(see `FIELDS`). `merge_media` joins records about the same title by their IDs, or by title, kind
+and year.
+
+```python
+import asyncio
+from otakrawl.core import Engine
+from otakrawl.sources.anime import (
+    AiringScheduleSpider, AniListSpider, AniListUserListSpider, MangaDexChapterSpider, lookup,
+)
+
+# Search AniList and Jikan (plus MangaDex for manga) at once; one merged record per title.
+records = asyncio.run(lookup("frieren"))
+
+# A season, most popular first.
+fall = asyncio.run(Engine(AniListSpider(season="fall", year=2023, pages=2)).run())
+
+# Episodes airing in the next 7 days, soonest first.
+airing = asyncio.run(Engine(AiringScheduleSpider(days=7)).run())
+
+# The newest English chapters of a manga, from its MangaDex ID or URL.
+chapters = asyncio.run(Engine(MangaDexChapterSpider("https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f")).run())
+
+# Someone's public AniList list: status, progress and score, with the full title record.
+watching = asyncio.run(Engine(AniListUserListSpider("username", statuses=["current"])).run())
+```
+
+| Spider | Source | Gives |
+| ------ | ------ | ----- |
+| `AniListSpider` | AniList GraphQL | search, a season, or the most popular titles |
+| `JikanSpider` | Jikan (MyAnimeList) | search or the top titles |
+| `MangaDexSpider` | MangaDex | manga search or the most followed |
+| `KitsuSpider` | Kitsu | search or the most popular; see the note below |
+| `MediaPageSpider` | any website | records from JSON-LD on title pages, or from Claude when there is none |
+| `AiringScheduleSpider` | AniList | `{episode, airing_at, media}` per episode in a time window |
+| `AniListUserListSpider` | AniList | `{status, score, progress, started, completed, media}` per list entry |
+| `MangaDexChapterSpider` | MangaDex | `{chapter, volume, title, language, published_at, groups, url}` per chapter |
+
+The API spiders send an honest user agent, use one connection per host and keep under each
+API's published rate limit. Adult titles are left out unless you pass `include_adult=True`.
+
+> [!IMPORTANT]
+> Kitsu documents its API for public use, but `kitsu.app/robots.txt` disallows `/api/` for
+> every crawler. With the default middlewares `KitsuSpider` is therefore blocked, and `lookup`
+> does not use it. Running it means an engine with `obey_robots=False`, a choice left to you.
+
+## Command line
+
+```bash
+otakrawl anime lookup "dungeon meshi" --kind manga      # JSON Lines, one merged record per title
+otakrawl anime season fall 2023 --pages 2
+otakrawl anime airing --days 3                          # what airs in the next 3 days
+otakrawl anime list USERNAME --status current           # a public AniList list
+otakrawl manga chapters https://mangadex.org/title/<id> --lang en --lang fr
+otakrawl markdown https://example.com/post/1 -o post.md
+otakrawl map https://example.com --include "*/anime/*" --limit 500
+```
+
+Output is UTF-8 on every platform, so Japanese titles survive a pipe into `jq`. Exit codes: `0`
+results, `1` nothing found or the source failed (the reason is on stderr), `2` bad arguments,
+`130` interrupted. `-o FILE` writes the result to a file, and leaves an existing file alone when
+the command fails. `-v` logs each request.
 
 ## Parsing
 

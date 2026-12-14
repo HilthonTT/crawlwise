@@ -1,4 +1,4 @@
-"""One record shape for anime and manga metadata from AniList, Jikan, MangaDex and web pages."""
+"""One record shape for anime and manga metadata from AniList, Jikan, Kitsu, MangaDex and web pages."""
 
 from __future__ import annotations
 
@@ -60,6 +60,11 @@ STATUS = {
     # MangaDex
     "ongoing": "releasing",
     "completed": "finished",
+    # Kitsu
+    "current": "releasing",
+    "upcoming": "not_yet_released",
+    "tba": "not_yet_released",
+    "unreleased": "not_yet_released",
 }
 
 #: Country of origin -> what the comic is usually called.
@@ -347,6 +352,56 @@ def from_mangadex(d: dict[str, Any]) -> MediaRecord:
         cover_url=f"https://uploads.mangadex.org/covers/{manga_id}/{cover}" if manga_id and cover else None,
         url=f"https://mangadex.org/title/{manga_id}" if manga_id else None,
         ids={"mangadex": manga_id, "anilist": _number(links.get("al")), "mal": _number(links.get("mal"))},
+    )
+
+
+def from_kitsu(d: dict[str, Any], included: Iterable[dict[str, Any]] = ()) -> MediaRecord:
+    """Convert a Kitsu ``anime`` or ``manga`` resource (fetched with ``include=mappings``).
+
+    ``included`` is the response's ``included`` list. Kitsu sends the mappings of
+    every title on the page there together, so this title's are picked out by ID.
+    """
+    a = d.get("attributes") or {}
+    kitsu_id = d.get("id")
+    kind = d.get("type") or "anime"
+    titles = a.get("titles") or {}
+    fmt = _format(a.get("subtype"))
+    fmt = "one_shot" if fmt == "oneshot" else fmt
+    own = {
+        r.get("id") for r in _get(d, "relationships", "mappings", "data", default=[]) if isinstance(r, dict)
+    }
+    external = {
+        _get(m, "attributes", "externalSite"): _get(m, "attributes", "externalId")
+        for m in included
+        if isinstance(m, dict) and m.get("type") == "mappings" and m.get("id") in own
+    }
+    start = a.get("startDate")
+    rating = _number(a.get("averageRating"))  # a string such as "88.87", already 0-100
+    page = a.get("slug") or kitsu_id
+    return new_record(
+        "kitsu",
+        kind=kind,
+        format=fmt,
+        title=a.get("canonicalTitle") or titles.get("en_jp"),
+        title_english=titles.get("en") or titles.get("en_us"),
+        title_native=titles.get("ja_jp") or titles.get("ko_kr") or titles.get("zh_cn"),
+        alt_titles=[*(a.get("abbreviatedTitles") or []), *titles.values()],
+        status=normalize_status(a.get("status")),
+        episodes=a.get("episodeCount"),
+        chapters=a.get("chapterCount"),
+        volumes=a.get("volumeCount"),
+        year=_number(start[:4]) if isinstance(start, str) else None,
+        start_date=start,
+        score=round(rating) if rating is not None else None,
+        country={"manhwa": "KR", "manhua": "CN"}.get(fmt or ""),
+        is_adult=bool(a.get("nsfw")) or a.get("ageRating") == "R18",
+        cover_url=_get(a, "posterImage", "large") or _get(a, "posterImage", "original"),
+        url=f"https://kitsu.app/{kind}/{page}" if page else None,
+        ids={
+            "kitsu": kitsu_id,
+            "mal": _number(external.get(f"myanimelist/{kind}")),
+            "anilist": _number(external.get(f"anilist/{kind}")),
+        },
     )
 
 

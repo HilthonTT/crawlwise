@@ -1,4 +1,4 @@
-"""Spiders for anime and manga metadata: three JSON APIs, and any website with title pages."""
+"""Spiders for anime and manga metadata: four JSON APIs, and any website with title pages."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from .records import (
     MediaRecord,
     from_anilist,
     from_jikan,
+    from_kitsu,
     from_mangadex,
     from_structured,
     merge_media,
@@ -56,11 +57,11 @@ def _clamp(value: int, high: int) -> int:
 # --- JSON APIs -----------------------------------------------------------------
 
 
-class _ApiSpider(Spider):
-    """Shared behaviour of the JSON API spiders: honest UA, one worker, numbered pages.
+class ApiSpider(Spider):
+    """Base for JSON API spiders: honest UA, one worker, numbered pages.
 
     Subclasses build the request for page ``n`` in :meth:`_page`, and read one
-    decoded page in :meth:`_records` and :meth:`_has_next`.
+    decoded page in :meth:`_check` (optional), :meth:`_records` and :meth:`_has_next`.
     """
 
     user_agent = API_USER_AGENT
@@ -76,35 +77,85 @@ class _ApiSpider(Spider):
     def _page(self, n: int) -> Request:
         raise NotImplementedError
 
-    def _records(self, data: dict[str, Any]) -> Iterator[MediaRecord]:
+    def _check(self, data: dict[str, Any]) -> None:
+        """Raise :class:`SourceError` if ``data`` is an error reply that came with status 200."""
+
+    def _records(self, data: dict[str, Any]) -> Iterator[dict[str, Any]]:
         raise NotImplementedError
 
     def _has_next(self, data: dict[str, Any], n: int) -> bool:
         raise NotImplementedError
 
-    def _get(self, url: str, n: int) -> Request:
-        """A JSON GET request for page ``n``."""
-        return Request(
-            url, headers={"Accept": "application/json"}, callback=self.parse, depth=n - 1, meta={"page": n}
-        )
+    def _get(self, url: str, n: int, accept: str = "application/json") -> Request:
+        """A GET request for page ``n``."""
+        return Request(url, headers={"Accept": accept}, callback=self.parse, depth=n - 1, meta={"page": n})
 
     def start_requests(self) -> Iterator[Request]:
         yield self._page(1)
 
-    def parse(self, response: Response) -> Iterator[MediaRecord | Request]:  # type: ignore[override]
+    def parse(self, response: Response) -> Iterator[dict[str, Any] | Request]:  # type: ignore[override]
         try:
             data = response.json()
         except ValueError as exc:
             raise SourceError(f"{response.url} did not return JSON") from exc
         if not isinstance(data, dict):
             raise SourceError(f"{response.url} returned JSON that is not an object")
+        self._check(data)
         yield from self._records(data)
         n = response.request.meta["page"]
         if n < self.pages and self._has_next(data, n):
             yield self._page(n + 1)
 
 
-class AniListSpider(_ApiSpider):
+#: The Media fields every AniList query asks for: enough for :func:`from_anilist`.
+ANILIST_MEDIA_FIELDS = """
+      id idMal type format status title { romaji english native } synonyms
+      episodes chapters volumes season seasonYear startDate { year month day }
+      averageScore genres countryOfOrigin isAdult siteUrl coverImage { large }
+      studios(isMain: true) { nodes { name } }
+      staff(perPage: 6, sort: RELEVANCE) { edges { role node { name { full } } } }"""
+
+
+class AniListApiSpider(ApiSpider):
+    """Base for AniList GraphQL spiders: endpoint, rate limit, POST requests and errors.
+
+    Subclasses set :attr:`QUERY` and :attr:`variables`; ``page`` is added per request.
+    """
+
+    ENDPOINT = "https://graphql.anilist.co"
+    allowed_domains = ["graphql.anilist.co"]
+    # 30 requests/minute -> one every 2 s, plus a margin.
+    site_delays = {"graphql.anilist.co": 2.1}
+    QUERY = ""
+
+    def __init__(self, pages: int) -> None:
+        super().__init__(pages)
+        self.variables: dict[str, Any] = {}
+
+    def _variables(self, n: int) -> dict[str, Any]:
+        return {**self.variables, "page": n}
+
+    def _page(self, n: int) -> Request:
+        body = {"query": self.QUERY, "variables": self._variables(n)}
+        return Request.post_json(self.ENDPOINT, body, callback=self.parse, depth=n - 1, meta={"page": n})
+
+    def _check(self, data: dict[str, Any]) -> None:
+        errors = data.get("errors")
+        if errors:
+            first = errors[0] if isinstance(errors, list) else errors
+            message = first.get("message") if isinstance(first, dict) else first
+            raise SourceError(f"AniList error: {message}")
+
+    @staticmethod
+    def _page_data(data: dict[str, Any]) -> dict[str, Any]:
+        """The ``Page`` object of a paginated query."""
+        return (data.get("data") or {}).get("Page") or {}
+
+    def _has_next(self, data: dict[str, Any], n: int) -> bool:
+        return bool((self._page_data(data).get("pageInfo") or {}).get("hasNextPage"))
+
+
+class AniListSpider(AniListApiSpider):
     """Search AniList, or list a season or the most popular titles.
 
     Examples::
@@ -115,25 +166,20 @@ class AniListSpider(_ApiSpider):
     """
 
     name = "anilist"
-    ENDPOINT = "https://graphql.anilist.co"
-    allowed_domains = ["graphql.anilist.co"]
-    # 30 requests/minute -> one every 2 s, plus a margin.
-    site_delays = {"graphql.anilist.co": 2.1}
-    QUERY = """
+    QUERY = (
+        """
 query ($page: Int, $perPage: Int, $type: MediaType, $search: String, $season: MediaSeason,
        $year: Int, $adult: Boolean, $sort: [MediaSort]) {
   Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage currentPage }
+    pageInfo { hasNextPage }
     media(type: $type, search: $search, season: $season, seasonYear: $year,
-          isAdult: $adult, sort: $sort) {
-      id idMal type format status title { romaji english native } synonyms
-      episodes chapters volumes season seasonYear startDate { year month day }
-      averageScore genres countryOfOrigin isAdult siteUrl coverImage { large }
-      studios(isMain: true) { nodes { name } }
-      staff(perPage: 6, sort: RELEVANCE) { edges { role node { name { full } } } }
+          isAdult: $adult, sort: $sort) {"""
+        + ANILIST_MEDIA_FIELDS
+        + """
     }
   }
 }"""
+    )
 
     def __init__(
         self,
@@ -146,7 +192,7 @@ query ($page: Int, $perPage: Int, $type: MediaType, $search: String, $season: Me
         include_adult: bool = False,
     ) -> None:
         super().__init__(pages)
-        self.variables: dict[str, Any] = {
+        self.variables = {
             "type": _choice("kind", kind, KINDS).upper(),
             "perPage": _clamp(per_page, 50),
             "sort": ["SEARCH_MATCH" if search else "POPULARITY_DESC"],
@@ -160,28 +206,12 @@ query ($page: Int, $perPage: Int, $type: MediaType, $search: String, $season: Me
         if not include_adult:
             self.variables["adult"] = False
 
-    def _page(self, n: int) -> Request:
-        body = {"query": self.QUERY, "variables": {**self.variables, "page": n}}
-        return Request.post_json(self.ENDPOINT, body, callback=self.parse, depth=n - 1, meta={"page": n})
-
     def _records(self, data: dict[str, Any]) -> Iterator[MediaRecord]:
-        errors = data.get("errors")
-        if errors:
-            first = errors[0] if isinstance(errors, list) else errors
-            message = first.get("message") if isinstance(first, dict) else first
-            raise SourceError(f"AniList error: {message}")
-        for m in self._media_page(data).get("media") or []:
+        for m in self._page_data(data).get("media") or []:
             yield from_anilist(m)
 
-    def _has_next(self, data: dict[str, Any], n: int) -> bool:
-        return bool((self._media_page(data).get("pageInfo") or {}).get("hasNextPage"))
 
-    @staticmethod
-    def _media_page(data: dict[str, Any]) -> dict[str, Any]:
-        return (data.get("data") or {}).get("Page") or {}
-
-
-class JikanSpider(_ApiSpider):
+class JikanSpider(ApiSpider):
     """MyAnimeList data through Jikan v4. Without ``search``, lists the top titles."""
 
     name = "jikan"
@@ -218,7 +248,62 @@ class JikanSpider(_ApiSpider):
         return bool((data.get("pagination") or {}).get("has_next_page"))
 
 
-class MangaDexSpider(_ApiSpider):
+class KitsuSpider(ApiSpider):
+    """Anime and manga from Kitsu. Without ``search``, lists the most popular titles.
+
+    Kitsu records carry the MyAnimeList and AniList IDs of each title, so they
+    merge cleanly with the other sources.
+
+    Kitsu documents this API for public use, but kitsu.app's robots.txt disallows
+    ``/api/`` for every crawler, so with the default middlewares every request is
+    blocked. It runs only in an engine you build with ``obey_robots=False``, a choice
+    this library leaves to you; for the same reason it is not one of :data:`SOURCES`.
+    """
+
+    name = "kitsu"
+    BASE = "https://kitsu.app/api/edge"
+    allowed_domains = ["kitsu.app"]
+    # No published limit; one request a second is polite.
+    site_delays = {"kitsu.app": 1.0}
+    #: Kitsu serves JSON:API, and asks clients to say so.
+    ACCEPT = "application/vnd.api+json"
+
+    def __init__(
+        self,
+        search: str | None = None,
+        kind: str = "anime",
+        pages: int = 1,
+        limit: int = 20,
+        include_adult: bool = False,
+    ) -> None:
+        super().__init__(pages)
+        self.kind = _choice("kind", kind, KINDS)
+        self.limit = _clamp(limit, 20)
+        self.include_adult = include_adult
+        # A text search sorts by relevance; Kitsu refuses another sort next to it.
+        self.params = [
+            ("include", "mappings"),
+            ("filter[text]", search) if search else ("sort", "popularityRank"),
+        ]
+
+    def _page(self, n: int) -> Request:
+        window = [("page[limit]", str(self.limit)), ("page[offset]", str((n - 1) * self.limit))]
+        return self._get(
+            f"{self.BASE}/{self.kind}?{urlencode([*self.params, *window])}", n, accept=self.ACCEPT
+        )
+
+    def _records(self, data: dict[str, Any]) -> Iterator[MediaRecord]:
+        included = data.get("included") or []
+        for d in data.get("data") or []:
+            record = from_kitsu(d, included)
+            if self.include_adult or not record["is_adult"]:
+                yield record
+
+    def _has_next(self, data: dict[str, Any], n: int) -> bool:
+        return bool((data.get("links") or {}).get("next"))
+
+
+class MangaDexSpider(ApiSpider):
     """Manga metadata from MangaDex. Credit MangaDex wherever you show this data."""
 
     name = "mangadex"
@@ -249,9 +334,11 @@ class MangaDexSpider(_ApiSpider):
         window = [("limit", str(self.limit)), ("offset", str((n - 1) * self.limit))]
         return self._get(f"{self.BASE}/manga?{urlencode([*self.params, *window])}", n)
 
-    def _records(self, data: dict[str, Any]) -> Iterator[MediaRecord]:
+    def _check(self, data: dict[str, Any]) -> None:
         if data.get("result") == "error":
             raise SourceError(f"MangaDex error: {data.get('errors')}")
+
+    def _records(self, data: dict[str, Any]) -> Iterator[MediaRecord]:
         for d in data.get("data") or []:
             yield from_mangadex(d)
 

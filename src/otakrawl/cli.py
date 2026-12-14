@@ -5,6 +5,9 @@ Commands:
     map URL                          List a site's URLs from its sitemaps and start page.
     anime lookup QUERY               Search anime/manga sources and print merged records (JSON Lines).
     anime season SEASON YEAR         List an anime season from AniList (JSON Lines).
+    anime airing [--days N]          Episodes airing in the next N days, soonest first (JSON Lines).
+    anime list USER                  A user's public AniList anime or manga list (JSON Lines).
+    manga chapters ID_OR_URL         A manga's chapters on MangaDex, newest first (JSON Lines).
 
 Exit codes: 0 success, 1 nothing found or the fetch failed, 2 bad arguments, 130 interrupted.
 """
@@ -30,6 +33,12 @@ from .exceptions import OtakrawlError
 from .mapper import map_site
 from .parsing.markdown import to_markdown
 from .sources.anime.spiders import KINDS, SEASONS, SOURCES, AniListSpider, lookup
+from .sources.anime.tracking import (
+    LIST_STATUSES,
+    AiringScheduleSpider,
+    AniListUserListSpider,
+    MangaDexChapterSpider,
+)
 
 PROG = "otakrawl"
 EXIT_OK, EXIT_EMPTY, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
@@ -102,15 +111,51 @@ def _cmd_anime_lookup(args: argparse.Namespace) -> Outcome:
     return Outcome(_jsonl(records))
 
 
-def _cmd_anime_season(args: argparse.Namespace) -> Outcome:
-    engine = Engine(AniListSpider(season=args.season, year=args.year, pages=args.pages))
+def _crawl(spider: Spider, nothing: str, hint_404: str = "") -> Outcome:
+    """Run one spider; its items as JSON Lines, or why there were none."""
+    engine = Engine(spider)
     items = asyncio.run(engine.run())
-    if not items:
-        return Outcome.failed(f"no titles for {args.season} {args.year}: {_why_empty(engine.stats)}")
-    return Outcome(_jsonl(items))
+    if items:
+        return Outcome(_jsonl(items))
+    reason = _why_empty(engine.stats)
+    if hint_404 and engine.stats["status_404"]:
+        reason += f" ({hint_404})"
+    return Outcome.failed(f"{nothing}: {reason}" if engine.stats else nothing)
+
+
+def _cmd_anime_season(args: argparse.Namespace) -> Outcome:
+    spider = AniListSpider(season=args.season, year=args.year, pages=args.pages)
+    return _crawl(spider, f"no titles for {args.season} {args.year}")
+
+
+def _cmd_anime_airing(args: argparse.Namespace) -> Outcome:
+    spider = AiringScheduleSpider(days=args.days, include_adult=args.include_adult)
+    return _crawl(spider, f"nothing airing in the next {args.days:g} days")
+
+
+def _cmd_anime_list(args: argparse.Namespace) -> Outcome:
+    spider = AniListUserListSpider(args.user, kind=args.kind, statuses=args.status)
+    return _crawl(spider, f"no {args.kind} list entries for {args.user}", "unknown user, or a private list")
+
+
+def _cmd_manga_chapters(args: argparse.Namespace) -> Outcome:
+    spider = MangaDexChapterSpider(
+        args.manga, languages=args.lang or ["en"], pages=args.pages, newest_first=not args.oldest_first
+    )
+    return _crawl(spider, f"no chapters for {args.manga}")
 
 
 # --- parser ---------------------------------------------------------------------
+
+
+def _positive_number(value: str) -> float:
+    try:
+        n = float(value)
+    except ValueError:
+        n = 0
+    if not 0 < n < float("inf"):  # also refuses nan
+        raise argparse.ArgumentTypeError(f"must be a number above 0, got {value!r}")
+    return n
 
 
 def _positive_int(value: str) -> int:
@@ -159,6 +204,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("year", type=_positive_int)
     p.add_argument("--pages", type=_positive_int, default=1)
     p.set_defaults(func=_cmd_anime_season)
+
+    p = anime.add_parser("airing", help="episodes airing soon, from AniList")
+    p.add_argument("--days", type=_positive_number, default=7, help="how far ahead to look (default 7)")
+    p.add_argument("--include-adult", action="store_true")
+    p.set_defaults(func=_cmd_anime_airing)
+
+    p = anime.add_parser("list", help="a user's public AniList list")
+    p.add_argument("user")
+    p.add_argument("--kind", choices=KINDS, default="anime")
+    p.add_argument("--status", action="append", choices=LIST_STATUSES, help="only this status (repeatable)")
+    p.set_defaults(func=_cmd_anime_list)
+
+    manga = sub.add_parser("manga", help="manga releases").add_subparsers(dest="manga_command", required=True)
+    p = manga.add_parser("chapters", help="a manga's chapters on MangaDex")
+    p.add_argument("manga", help="MangaDex manga ID or title URL")
+    p.add_argument("--lang", action="append", help="translation language, e.g. en (repeatable; default en)")
+    p.add_argument("--oldest-first", action="store_true")
+    p.add_argument("--pages", type=_positive_int, default=5, help="pages of 100 chapters (default 5)")
+    p.set_defaults(func=_cmd_manga_chapters)
     return parser
 
 
