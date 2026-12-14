@@ -1,0 +1,133 @@
+"""Saving a crawl's queue and duplicate filter so it can stop and resume later."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .models import Request
+from .spider import Spider
+
+log = logging.getLogger(__name__)
+
+STATE_VERSION = 1
+
+
+def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
+    """A JSON-ready copy of ``request``, or ``None`` if it cannot be saved.
+
+    Only callbacks that are methods of ``spider`` can be saved (by name), and
+    ``meta`` must be JSON-serialisable.
+    """
+    callback: str | None = None
+    if request.callback is not None:
+        name = getattr(request.callback, "__name__", "")
+        if getattr(request.callback, "__self__", None) is not spider or getattr(spider, name, None) is None:
+            return None
+        callback = name
+    data = {
+        "url": request.url,
+        "callback": callback,
+        "method": request.method,
+        "headers": request.headers,
+        "body": base64.b64encode(request.body).decode("ascii") if request.body is not None else None,
+        "meta": request.meta,
+        "priority": request.priority,
+        "depth": request.depth,
+        "dont_filter": request.dont_filter,
+        "fetcher": request.fetcher,
+    }
+    try:
+        json.dumps(data)
+    except (TypeError, ValueError):
+        return None
+    return data
+
+
+def request_from_dict(data: dict[str, Any], spider: Spider) -> Request:
+    """The inverse of :func:`request_to_dict`."""
+    body = data.get("body")
+    callback = data.get("callback")
+    return Request(
+        url=data["url"],
+        callback=getattr(spider, callback) if callback else None,
+        method=data.get("method", "GET"),
+        headers=dict(data.get("headers") or {}),
+        body=base64.b64decode(body) if body is not None else None,
+        meta=dict(data.get("meta") or {}),
+        priority=int(data.get("priority", 0)),
+        depth=int(data.get("depth", 0)),
+        dont_filter=bool(data.get("dont_filter", False)),
+        fetcher=data.get("fetcher", "http"),
+    )
+
+
+@dataclass
+class SavedCrawl:
+    """What a job folder holds for an unfinished crawl."""
+
+    requests: list[Request] = field(default_factory=list)
+    seen: set[str] = field(default_factory=set)
+    scheduled: int = 0
+
+
+class JobState:
+    """A crawl's state in ``directory/state.json``.
+
+    Written when a crawl stops before its end (interrupted, cancelled, failed);
+    deleted when a crawl finishes, so the next run starts afresh.
+    """
+
+    def __init__(self, directory: str | Path, spider: Spider) -> None:
+        self.directory = Path(directory)
+        self.spider = spider
+        self.path = self.directory / "state.json"
+
+    def load(self) -> SavedCrawl | None:
+        """The saved crawl, or ``None`` when there is none to resume."""
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+        except FileNotFoundError:
+            return None
+        if data.get("version") != STATE_VERSION:
+            raise ValueError(
+                f"{self.path} was written by another version of otakrawl; delete it to start over"
+            )
+        if data.get("spider") != self.spider.name:
+            raise ValueError(
+                f"{self.path} belongs to spider {data.get('spider')!r}, not {self.spider.name!r}; "
+                "use another job_dir"
+            )
+        return SavedCrawl(
+            requests=[request_from_dict(r, self.spider) for r in data["requests"]],
+            seen=set(data["seen"]),
+            scheduled=int(data["scheduled"]),
+        )
+
+    def save(self, requests: list[Request], seen: set[str], scheduled: int) -> int:
+        """Write the state atomically; return how many requests could not be saved."""
+        saved = [d for d in (request_to_dict(r, self.spider) for r in requests) if d is not None]
+        lost = len(requests) - len(saved)
+        if lost:
+            log.warning("%d request(s) have a callback or meta that cannot be saved; they are lost", lost)
+        data = {
+            "version": STATE_VERSION,
+            "spider": self.spider.name,
+            "scheduled": scheduled,
+            "seen": sorted(seen),
+            "requests": saved,
+        }
+        self.directory.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(data), "utf-8")
+        os.replace(tmp, self.path)
+        return lost
+
+    def clear(self) -> None:
+        """Forget the saved state: the crawl is complete."""
+        self.path.unlink(missing_ok=True)

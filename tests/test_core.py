@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -150,7 +151,7 @@ def test_url_helpers() -> None:
     assert url_origin("HTTPS://Api.Example:8443/x?y") == "https://api.example:8443"
 
 
-# --- engine: retries and streaming ----------------------------------
+# --- engine: retries, streaming, resuming ----------------------------
 
 
 class Pages(Spider):
@@ -197,3 +198,58 @@ def test_stream_yields_every_item() -> None:
         return [item["n"] async for item in engine.stream()]
 
     assert sorted(asyncio.run(collect())) == [0, 1, 2, 3, 4, 5]
+
+
+def test_an_interrupted_crawl_resumes_where_it_stopped(tmp_path: Path) -> None:
+    job = tmp_path / "job"
+    stuck = asyncio.Event()
+
+    class Hangs(FakeFetcher):
+        async def fetch(self, request: Any) -> Any:
+            if request.url.endswith("/3"):
+                stuck.set()
+                await asyncio.Event().wait()  # never answers: the crawl is cancelled here
+            return await super().fetch(request)
+
+    async def interrupted() -> list[str]:
+        fetcher = Hangs(_page)
+        task = asyncio.create_task(Engine(Pages(), concurrency=1, job_dir=job, **offline(fetcher)).run())
+        await stuck.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return fetcher.urls
+
+    first = asyncio.run(interrupted())
+    assert (job / "state.json").exists()
+
+    fetcher = FakeFetcher(_page)
+    items, engine = run_spider(Pages(), fetcher, job_dir=job)
+    done_before = {u for u in first if not u.endswith("/3")}
+    assert not done_before & set(fetcher.urls)  # nothing fetched twice...
+    assert {int(u.rsplit("/", 1)[1]) for u in first} | {i["n"] for i in items} == set(range(6))
+    assert engine.stats["resumed"] > 0
+    assert not (job / "state.json").exists()  # ...and a finished crawl clears its state
+
+
+def test_a_crawl_that_cannot_start_keeps_the_saved_state(tmp_path: Path) -> None:
+    from otakrawl.pipelines import Pipeline
+
+    class Broken(Pipeline):
+        async def open(self) -> None:
+            raise OSError("disk full")
+
+    (tmp_path / "state.json").write_text("saved", "utf-8")
+    with pytest.raises(OSError):
+        run_spider(Pages(), FakeFetcher(_page), job_dir=tmp_path, pipelines=[Broken()])
+    assert (tmp_path / "state.json").read_text("utf-8") == "saved"
+
+
+def test_a_job_folder_belongs_to_one_spider(tmp_path: Path) -> None:
+    from otakrawl.core.jobstate import JobState
+
+    JobState(tmp_path, Pages()).save([], set(), 0)
+    other = Pages()
+    other.name = "other"
+    with pytest.raises(ValueError, match="belongs to spider"):
+        run_spider(other, FakeFetcher(_page), job_dir=tmp_path)

@@ -5,6 +5,7 @@ import inspect
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 from ..downloader.fetcher import FetcherRouter
@@ -18,6 +19,7 @@ from ..downloader.middlewares import (
 )
 from ..exceptions import ResponseSkipped
 from ..pipelines import Pipeline
+from .jobstate import JobState
 from .models import Item, Request, Response
 from .scheduler import Scheduler
 from .spider import Spider
@@ -42,6 +44,13 @@ class Engine:
         obey_robots: Check robots.txt before every request.
         keep_items: Collect items for :meth:`run` to return. Turn it off for large
             crawls whose items a pipeline already writes out, to keep memory flat.
+        job_dir: Folder that makes the crawl resumable. If the crawl stops early
+            (Ctrl+C, cancellation, an error), its queue and duplicate filter are
+            saved there; the next run with the same folder continues from that
+            point instead of the start requests. A finished crawl clears it.
+            Requests whose callback is not a method of the spider, or whose
+            ``meta`` is not JSON, cannot be saved. Pages that were being
+            processed when the crawl stopped are fetched again on resume.
     """
 
     def __init__(
@@ -56,6 +65,7 @@ class Engine:
         fetcher: FetcherRouter | None = None,
         obey_robots: bool = True,
         keep_items: bool = True,
+        job_dir: str | Path | None = None,
     ) -> None:
         self.spider = spider
         settings = {
@@ -86,10 +96,12 @@ class Engine:
         self.pipelines = pipelines or []
         self.fetcher = fetcher or FetcherRouter()
         self.keep_items = keep_items
+        self.job = JobState(job_dir, spider) if job_dir is not None else None
         self.stats: Counter[str] = Counter()
         self.items: list[Item] = []
         self._cond: asyncio.Condition | None = None
         self._active = 0
+        self._in_flight: dict[int, Request] = {}
         self._delayed: dict[asyncio.Task[None], Request] = {}
         self._item_sink: Callable[[Item], None] | None = None
 
@@ -106,20 +118,24 @@ class Engine:
         """
         self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
+        started = finished = False
         try:
             for p in self.pipelines:
                 await p.open()
                 opened.append(p)
-            for req in self.spider.start_requests():
-                self.scheduler.enqueue(req)
+            if not self._resume():
+                for req in self.spider.start_requests():
+                    self.scheduler.enqueue(req)
+            started = True
             workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
             try:
                 await asyncio.gather(*workers)
             finally:
                 for w in workers:
                     w.cancel()
+            finished = True
         finally:
-            await self._shutdown(opened)
+            await self._shutdown(opened, started, finished)
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
         return self.items
 
@@ -127,8 +143,8 @@ class Engine:
         """Run the crawl and yield each item as soon as it leaves the pipelines.
 
         Items are not collected (as with ``keep_items=False``). Stopping the
-        iteration early cancels the crawl. Errors of the crawl are raised at the
-        end of the iteration.
+        iteration early cancels the crawl, which saves its state if a ``job_dir``
+        is set. Errors of the crawl are raised at the end of the iteration.
         """
         queue: asyncio.Queue[Item | None] = asyncio.Queue()
         keep, self.keep_items = self.keep_items, False
@@ -148,29 +164,60 @@ class Engine:
                 except asyncio.CancelledError:
                     pass
 
-    async def _shutdown(self, pipelines: list[Pipeline]) -> None:
-        """Close every opened pipeline, the middlewares and the fetcher, even if one of them fails."""
-        for task in list(self._delayed):  # retries still waiting for their backoff
+    def _resume(self) -> bool:
+        """Load the saved state of an interrupted crawl; ``False`` if there is none."""
+        if self.job is None:
+            return False
+        saved = self.job.load()
+        if saved is None:
+            return False
+        self.scheduler.restore(saved.requests, saved.seen, saved.scheduled)
+        self.stats["resumed"] = len(saved.requests)
+        log.info("Resuming %s with %d queued request(s)", self.spider.name, len(saved.requests))
+        return True
+
+    async def _shutdown(self, pipelines: list[Pipeline], started: bool, finished: bool) -> None:
+        """Save or clear the job state, then close everything, even if one step fails.
+
+        A crawl that failed before it started leaves any saved state as it was.
+        """
+        # Requests waiting to be retried are lost when their timers are cancelled: take them first.
+        delayed = list(self._delayed.values())
+        for task in list(self._delayed):
             task.cancel()
         self._delayed.clear()
+
         error: BaseException | None = None
+
+        def failed(what: str, exc: Exception) -> None:
+            nonlocal error
+            log.exception("%s failed", what)
+            error = error or exc
+
+        if self.job is not None and started:
+            try:
+                if finished:
+                    self.job.clear()
+                else:
+                    pending = [*self._in_flight.values(), *delayed, *self.scheduler.pending()]
+                    self.job.save(pending, self.scheduler.dupes.seen, self.scheduler.scheduled)
+                    log.info("Saved %d request(s) to %s to resume later", len(pending), self.job.path)
+            except Exception as exc:
+                failed("Saving the job state", exc)
         for p in pipelines:
             try:
                 await p.close()
             except Exception as exc:
-                log.exception("Closing pipeline %r failed", p)
-                error = error or exc
+                failed(f"Closing pipeline {p!r}", exc)
         for mw in self.middlewares:
             try:
                 await mw.close()
             except Exception as exc:
-                log.exception("Closing middleware %r failed", mw)
-                error = error or exc
+                failed(f"Closing middleware {mw!r}", exc)
         try:
             await self.fetcher.close()
         except Exception as exc:
-            log.exception("Closing fetcher failed")
-            error = error or exc
+            failed("Closing the fetcher", exc)
         if error is not None:
             raise error
 
@@ -185,6 +232,7 @@ class Engine:
                         return
                     await wake.wait()
                 self._active += 1
+                self._in_flight[id(request)] = request
             try:
                 await self._process(request)
             except ResponseSkipped as exc:
@@ -193,7 +241,8 @@ class Engine:
             except Exception as exc:  # one bad page must not stop the crawl
                 self.stats["errors"] += 1
                 log.warning("Error on %s: %r", request.url, exc)
-            # Not reached on cancellation: the crawl is stopping, the count no longer matters.
+            # Not reached on cancellation: the request stays in flight, and is saved with the job.
+            self._in_flight.pop(id(request), None)
             self._active -= 1
             async with wake:
                 wake.notify_all()

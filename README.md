@@ -267,6 +267,7 @@ engine = Engine(
     concurrency=8,
     pipelines=[JsonLinesPipeline("posts.jsonl")],
     keep_items=False,          # the pipeline writes them out: don't also keep them in memory
+    job_dir="jobs/blog",       # resumable: Ctrl+C now, run again later to continue
 )
 await engine.run()
 
@@ -280,13 +281,15 @@ async for item in Engine(BlogSpider()).stream():  # items as they come, none kep
 | `middlewares`, `pipelines`, `fetcher` | Replace the default stack (see below). |
 | `obey_robots=True` | Check `robots.txt` before every request. |
 | `keep_items=True` | Collect items for `run()` to return. Turn it off for large crawls. |
+| `job_dir` | If the crawl stops early (Ctrl+C, cancellation, an error), its queue and duplicate filter are saved in this folder, and the next run with it continues from there. A finished crawl clears it. Callbacks must be methods of the spider and `meta` must be JSON to be saved; pages being processed at the stop are fetched again. |
 
 ## Scheduler
 
 `Scheduler(max_depth=3, allowed_domains=None, max_pages=None)` is a priority queue: higher
 `priority` first, first-in first-out among equals. `enqueue(request)` returns `False` when the
 request is a duplicate, too deep, off-domain or over the page budget. Retries do not count against
-`max_pages`, and `dont_filter=True` skips the duplicate check.
+`max_pages`, and `dont_filter=True` skips the duplicate check. `pending()` lists the queued
+requests without removing them, and `restore()` loads a saved queue.
 
 ## Fetchers
 

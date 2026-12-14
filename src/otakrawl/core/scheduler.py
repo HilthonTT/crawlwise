@@ -67,6 +67,21 @@ class Scheduler:
             self.scheduled += 1
         return True
 
+    def pending(self) -> list[Request]:
+        """The queued requests in the order they would be served (the queue is unchanged)."""
+        return [entry[-1] for entry in sorted(self._heap, key=lambda e: e[:2])]
+
+    def restore(self, requests: list[Request], seen: set[str], scheduled: int) -> None:
+        """Load a saved crawl: queue ``requests`` as they are, with the given filter state.
+
+        The requests were counted and fingerprinted when they were first scheduled,
+        so they bypass every limit and the duplicate filter here.
+        """
+        self.dupes.seen |= seen
+        self.scheduled = scheduled
+        for request in requests:
+            heapq.heappush(self._heap, (-request.priority, next(self._counter), request))
+
     def next_request(self) -> Request | None:
         """Pop the next request, or ``None`` if the queue is empty."""
         return heapq.heappop(self._heap)[-1] if self._heap else None
