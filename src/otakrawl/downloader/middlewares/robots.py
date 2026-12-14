@@ -6,13 +6,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from ...core.models import Request, Response
+from ...core.models import Request, Response, url_origin
 from .base import BaseMiddleware
-
-
-def _site(url: str) -> str:
-    p = urlsplit(url)
-    return f"{p.scheme.lower()}://{p.netloc.lower()}"
 
 
 class RobotsTxtMiddleware(BaseMiddleware):
@@ -31,7 +26,7 @@ class RobotsTxtMiddleware(BaseMiddleware):
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def _parser_for(self, url: str) -> robotparser.RobotFileParser:
-        site = _site(url)
+        site = url_origin(url)
         async with self._locks.setdefault(site, asyncio.Lock()):
             if site not in self._cache:
                 self._cache[site] = await self._download(site)
@@ -109,7 +104,7 @@ class RobotsTxtMiddleware(BaseMiddleware):
 
     def signals_for(self, url: str) -> dict[str, str]:
         """Content signals of the site of ``url`` (empty until its robots.txt was read)."""
-        return self._signals.get(_site(url), {})
+        return self._signals.get(url_origin(url), {})
 
     async def process_request(self, request: Request) -> Response | None:
         rp = await self._parser_for(request.url)

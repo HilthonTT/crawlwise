@@ -4,9 +4,8 @@ import asyncio
 import random
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
 
-from ...core.models import Request, Response, get_header
+from ...core.models import Request, Response, get_header, url_host
 from .base import BaseMiddleware
 
 
@@ -26,10 +25,6 @@ def retry_after_seconds(headers: dict[str, str]) -> float | None:
     if when.tzinfo is None:  # "-0000" means UTC with no zone given
         when = when.replace(tzinfo=timezone.utc)
     return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
-
-
-def _site(url: str) -> str:
-    return urlsplit(url).netloc.lower()
 
 
 class AutoThrottleMiddleware(BaseMiddleware):
@@ -61,15 +56,15 @@ class AutoThrottleMiddleware(BaseMiddleware):
 
     def delay_for(self, url: str) -> float:
         """Current delay for the host of ``url``."""
-        site = _site(url)
+        site = url_host(url)
         return max(self._delay.get(site, self.start_delay), self.site_delays.get(site, 0.0))
 
     def next_slot_in(self, url: str) -> float:
         """Seconds until the next request to this host may start (negative = now)."""
-        return self._next_time.get(_site(url), 0.0) - asyncio.get_running_loop().time()
+        return self._next_time.get(url_host(url), 0.0) - asyncio.get_running_loop().time()
 
     async def process_request(self, request: Request) -> None:
-        site = _site(request.url)
+        site = url_host(request.url)
         async with self._locks.setdefault(site, asyncio.Lock()):
             loop = asyncio.get_running_loop()
             # Check again after each sleep: a Retry-After may have pushed the slot back meanwhile.
@@ -81,7 +76,7 @@ class AutoThrottleMiddleware(BaseMiddleware):
             self._next_time[site] = loop.time() + max(jittered, self.site_delays.get(site, 0.0))
 
     async def process_response(self, request: Request, response: Response) -> Response:
-        site, delay = _site(request.url), self.delay_for(request.url)
+        site, delay = url_host(request.url), self.delay_for(request.url)
         if response.status in (429, 503):
             self._delay[site] = min(self.max_delay, delay * 2)
             wait = retry_after_seconds(response.headers)

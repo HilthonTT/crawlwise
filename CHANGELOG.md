@@ -20,6 +20,7 @@ All notable changes to otakrawl are listed here. The format follows
 - A test suite, CI on Linux, Windows and macOS, a weekly check of the live APIs, and releases
   to PyPI from version tags.
 - Test coverage in CI.
+- `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.
 
 ### Changed
 

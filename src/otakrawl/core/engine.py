@@ -102,13 +102,19 @@ class Engine:
         return self.items
 
     async def _shutdown(self, pipelines: list[Pipeline]) -> None:
-        """Close every opened pipeline and the fetcher, even if one of them fails."""
+        """Close every opened pipeline, the middlewares and the fetcher, even if one of them fails."""
         error: BaseException | None = None
         for p in pipelines:
             try:
                 await p.close()
             except Exception as exc:
                 log.exception("Closing pipeline %r failed", p)
+                error = error or exc
+        for mw in self.middlewares:
+            try:
+                await mw.close()
+            except Exception as exc:
+                log.exception("Closing middleware %r failed", mw)
                 error = error or exc
         try:
             await self.fetcher.close()

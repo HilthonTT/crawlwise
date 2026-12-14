@@ -281,6 +281,7 @@ Middlewares wrap each fetch. Subclass `BaseMiddleware` and override any of three
 | `process_request(request)` | `None` to go on, or a `Response` to skip the fetch |
 | `process_response(request, response)` | the `Response`, or a `Request` to schedule instead |
 | `process_exception(request, exc)` | `None`, or a `Request` to retry |
+| `close()` | nothing; called once when the crawl ends, to release connections or files |
 
 Built in:
 

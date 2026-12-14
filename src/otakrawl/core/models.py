@@ -22,6 +22,17 @@ def get_header(headers: Mapping[str, str], name: str, default: str | None = None
     return next((v for k, v in headers.items() if k.lower() == name), default)
 
 
+def url_host(url: str) -> str:
+    """Lower-cased ``host[:port]`` of ``url``: the key for per-server state such as delays."""
+    return urlsplit(url).netloc.lower()
+
+
+def url_origin(url: str) -> str:
+    """Lower-cased ``scheme://host[:port]`` of ``url``: the scope of one robots.txt."""
+    p = urlsplit(url)
+    return f"{p.scheme.lower()}://{p.netloc.lower()}"
+
+
 def canonicalize_url(url: str) -> str:
     """Normalise a URL so that equivalent URLs compare equal.
 

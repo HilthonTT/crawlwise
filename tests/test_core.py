@@ -121,3 +121,29 @@ def test_sitemap_entities_are_not_resolved(site: dict[str, int]) -> None:
     urls = asyncio.run(mapper.map_site("https://site.example/"))
     assert "https://site.example/b" in urls
     assert not any("fonts" in u or "extensions" in u.lower() for u in urls)
+
+
+def test_middlewares_are_closed_even_when_one_fails() -> None:
+    from otakrawl.downloader import BaseMiddleware
+
+    closed: list[str] = []
+
+    class Closes(BaseMiddleware):
+        def __init__(self, name: str, fail: bool = False) -> None:
+            self.name, self.fail = name, fail
+
+        async def close(self) -> None:
+            closed.append(self.name)
+            if self.fail:
+                raise OSError("cannot close")
+
+    with pytest.raises(OSError):
+        run_spider(OutputSpider(), FakeFetcher(_page), middlewares=[Closes("a", fail=True), Closes("b")])
+    assert closed == ["a", "b"]
+
+
+def test_url_helpers() -> None:
+    from otakrawl.core.models import url_host, url_origin
+
+    assert url_host("HTTPS://Api.Example:8443/x?y") == "api.example:8443"
+    assert url_origin("HTTPS://Api.Example:8443/x?y") == "https://api.example:8443"

@@ -51,7 +51,7 @@ def offline(fetcher: BaseFetcher) -> dict[str, Any]:
 
 
 def run_spider(spider: Spider, fetcher: BaseFetcher, **engine_kwargs: Any) -> tuple[list[Any], Engine]:
-    engine = Engine(spider, **offline(fetcher), **engine_kwargs)
+    engine = Engine(spider, **{**offline(fetcher), **engine_kwargs})
     items = asyncio.run(engine.run())
     return items, engine
 
