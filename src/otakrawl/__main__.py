@@ -1,4 +1,4 @@
-"""Allow ``python -m crawlwise``."""
+"""Allow ``python -m otakrawl``."""
 
 from .cli import main
 

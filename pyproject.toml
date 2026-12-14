@@ -3,14 +3,14 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "crawlwise"
+name = "otakrawl"
 dynamic = ["version"]
 description = "Async web-crawling framework with adaptive selectors, LLM-ready Markdown and Claude-powered extraction."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "crawlwise contributors" }]
+authors = [{ name = "otakrawl contributors" }]
 keywords = ["scraping", "crawler", "web-scraping", "llm", "markdown", "anime", "manga"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -35,7 +35,7 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["anthropic>=2.20"]
 browser = ["playwright>=1.45"]
-all = ["crawlwise[ai,browser]"]
+all = ["otakrawl[ai,browser]"]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
@@ -44,13 +44,13 @@ dev = [
 ]
 
 [project.scripts]
-crawlwise = "crawlwise.cli:main"
+otakrawl = "otakrawl.cli:main"
 
 [tool.hatch.version]
-path = "src/crawlwise/__init__.py"
+path = "src/otakrawl/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/crawlwise"]
+packages = ["src/otakrawl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -79,7 +79,7 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.10"
-files = ["src/crawlwise"]
+files = ["src/otakrawl"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 disallow_untyped_defs = true

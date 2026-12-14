@@ -9,7 +9,7 @@ from .models import Item, Request, Response
 class Spider:
     """Where a crawl starts and how each page becomes items and new requests.
 
-    A spider never downloads anything itself; the :class:`~crawlwise.core.engine.Engine` does.
+    A spider never downloads anything itself; the :class:`~otakrawl.core.engine.Engine` does.
     Callbacks may be sync or async, and may ``yield`` or ``return`` dicts,
     :class:`Item` objects and :class:`Request` objects (or lists of them).
 

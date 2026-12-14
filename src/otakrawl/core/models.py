@@ -129,7 +129,7 @@ class Response:
 
     @cached_property
     def selector(self) -> Selector:
-        """A :class:`~crawlwise.parsing.Selector` over the page, built once."""
+        """A :class:`~otakrawl.parsing.Selector` over the page, built once."""
         from ..parsing.selector import Selector  # deferred: parsing is optional for API crawls
 
         return Selector(self.text, url=self.url)

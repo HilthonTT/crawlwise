@@ -1,4 +1,4 @@
-"""Command-line interface: ``crawlwise <command> ...`` (or ``python -m crawlwise``).
+"""Command-line interface: ``otakrawl <command> ...`` (or ``python -m otakrawl``).
 
 Commands:
     markdown URL                     Fetch one page (robots.txt respected) and print it as Markdown.
@@ -26,12 +26,12 @@ from . import __version__
 from .core.engine import Engine
 from .core.models import Response
 from .core.spider import Spider
-from .exceptions import CrawlwiseError
+from .exceptions import OtakrawlError
 from .mapper import map_site
 from .parsing.markdown import to_markdown
 from .sources.anime.spiders import KINDS, SEASONS, SOURCES, AniListSpider, lookup
 
-PROG = "crawlwise"
+PROG = "otakrawl"
 EXIT_OK, EXIT_EMPTY, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 
 
@@ -194,7 +194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:  # argument combinations the parser cannot see, e.g. MangaDex for anime
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    except CrawlwiseError as exc:
+    except OtakrawlError as exc:
         print(f"{PROG}: error: {exc}", file=sys.stderr)
         return EXIT_EMPTY
     except KeyboardInterrupt:

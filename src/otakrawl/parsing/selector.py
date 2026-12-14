@@ -23,7 +23,7 @@ class AdaptiveStore:
     so a crash cannot leave a corrupt store; a corrupt or missing file loads as empty.
     """
 
-    def __init__(self, path: str | Path = ".crawlwise_adaptive.json") -> None:
+    def __init__(self, path: str | Path = ".otakrawl_adaptive.json") -> None:
         self.path = Path(path)
         try:
             data = json.loads(self.path.read_text("utf-8"))

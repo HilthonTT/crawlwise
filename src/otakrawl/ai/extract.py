@@ -94,7 +94,7 @@ class AIExtractor:
             try:
                 from anthropic import AsyncAnthropic
             except ImportError as exc:
-                raise ImportError('AIExtractor needs the Anthropic SDK: pip install "crawlwise[ai]"') from exc
+                raise ImportError('AIExtractor needs the Anthropic SDK: pip install "otakrawl[ai]"') from exc
             client = AsyncAnthropic()
         self.client = client
         self.model = model
@@ -142,5 +142,5 @@ class AIExtractor:
     async def extract_response(
         self, response: Response, schema: dict[str, Any], prompt: str = "Extract the data."
     ) -> list[dict[str, Any]]:
-        """:meth:`extract` for a crawled :class:`~crawlwise.core.models.Response`."""
+        """:meth:`extract` for a crawled :class:`~otakrawl.core.models.Response`."""
         return await self.extract(response.text, schema, prompt, url=response.url)

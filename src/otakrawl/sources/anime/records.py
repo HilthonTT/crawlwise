@@ -351,7 +351,7 @@ def from_mangadex(d: dict[str, Any]) -> MediaRecord:
 
 
 def from_structured(data: dict[str, Any], url: str, kind: str | None = None) -> MediaRecord | None:
-    """Build a record from :func:`~crawlwise.parsing.structured.structured_data` output.
+    """Build a record from :func:`~otakrawl.parsing.structured.structured_data` output.
 
     Returns ``None`` when the page carries no title in JSON-LD or OpenGraph.
     """

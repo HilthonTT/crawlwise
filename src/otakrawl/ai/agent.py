@@ -15,14 +15,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: Runs in the page: tags each visible interactive element with data-crawlwise-idx.
+#: Runs in the page: tags each visible interactive element with data-otakrawl-idx.
 #: Old numbers are wiped first, or a now-hidden element could share a number with
 #: a new one and the click locator would match two elements.
 INDEX_ELEMENTS_JS = r"""
 () => {
   const sel = 'a[href], button, input, select, textarea, [role=button], [role=link], [onclick]';
-  for (const old of document.querySelectorAll('[data-crawlwise-idx]')) {
-    old.removeAttribute('data-crawlwise-idx');
+  for (const old of document.querySelectorAll('[data-otakrawl-idx]')) {
+    old.removeAttribute('data-otakrawl-idx');
   }
   const out = [];
   let i = 0;
@@ -31,7 +31,7 @@ INDEX_ELEMENTS_JS = r"""
     const style = getComputedStyle(el);
     const hidden = style.visibility === 'hidden' || style.display === 'none';
     if (r.width === 0 || r.height === 0 || hidden) continue;
-    el.setAttribute('data-crawlwise-idx', String(i));
+    el.setAttribute('data-otakrawl-idx', String(i));
     const label = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') ||
                    el.title || el.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     out.push({i, tag: el.tagName.toLowerCase(), type: el.type || '', label,
@@ -119,9 +119,7 @@ class BrowserAgent:
             try:
                 from anthropic import AsyncAnthropic
             except ImportError as exc:
-                raise ImportError(
-                    'BrowserAgent needs the Anthropic SDK: pip install "crawlwise[ai]"'
-                ) from exc
+                raise ImportError('BrowserAgent needs the Anthropic SDK: pip install "otakrawl[ai]"') from exc
             client = AsyncAnthropic()
         self.client = client
         self.model = model
@@ -170,7 +168,7 @@ class BrowserAgent:
         """Run one tool call and return a short text result for the model."""
 
         def nth(i: int) -> Any:
-            return self.page.locator(f"[data-crawlwise-idx='{i}']")
+            return self.page.locator(f"[data-otakrawl-idx='{i}']")
 
         if name == "navigate":
             # Web pages only: never file:// (the local disk), chrome:// and the like.
@@ -203,7 +201,7 @@ class BrowserAgent:
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise ImportError(
-                'BrowserAgent needs Playwright: pip install "crawlwise[browser]" '
+                'BrowserAgent needs Playwright: pip install "otakrawl[browser]" '
                 "&& playwright install chromium"
             ) from exc
         async with async_playwright() as pw:

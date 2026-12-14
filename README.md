@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/brand/banner.png" alt="crawlwise" width="820"></p>
+<p align="center"><img src="assets/brand/banner.png" alt="otakrawl" width="820"></p>
 
 <p align="center">An async web-crawling framework for Python, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.</p>
 
@@ -8,11 +8,11 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ffb0d9?style=flat-square">
 </p>
 
-crawlwise fetches pages, finds what you want in them, and gives it back in a form you or a
+otakrawl fetches pages, finds what you want in them, and gives it back in a form you or a
 language model can use. It is built on [httpx](https://www.python-httpx.org/) and
 [lxml](https://lxml.de/).
 
-- **Selectors that survive redesigns:** when a site renames its classes, crawlwise finds the
+- **Selectors that survive redesigns:** when a site renames its classes, otakrawl finds the
   element again by its shape.
 - **Pages as clean Markdown:** menus, cookie banners and scripts removed, ready for an LLM.
 - **Structure first:** reads the JSON-LD and OpenGraph data that pages already publish.
@@ -22,7 +22,7 @@ language model can use. It is built on [httpx](https://www.python-httpx.org/) an
   fetched again in headless Chromium.
 
 > [!NOTE]
-> crawlwise is in **early alpha**. Working today: parsing, the site mapper, request/response
+> otakrawl is in **early alpha**. Working today: parsing, the site mapper, request/response
 > models, spiders, the scheduler, fetchers, downloader middlewares and item pipelines.
 > Not written yet: the crawl engine that ties them together, the CLI and AI extraction.
 
@@ -44,7 +44,7 @@ language model can use. It is built on [httpx](https://www.python-httpx.org/) an
 ## Install
 
 ```bash
-pip install "crawlwise @ git+https://github.com/HilthonTT/crawlwise"
+pip install "otakrawl @ git+https://github.com/HilthonTT/otakrawl"
 ```
 
 Optional extras:
@@ -56,7 +56,7 @@ Optional extras:
 | `all`     | both of the above                       |                                       |
 
 ```bash
-pip install "crawlwise[browser] @ git+https://github.com/HilthonTT/crawlwise"
+pip install "otakrawl[browser] @ git+https://github.com/HilthonTT/otakrawl"
 playwright install chromium
 ```
 
@@ -64,8 +64,8 @@ playwright install chromium
 
 ```python
 import asyncio
-from crawlwise.mapper import map_site
-from crawlwise.parsing import Selector, find_types, structured_data, to_markdown
+from otakrawl.mapper import map_site
+from otakrawl.parsing import Selector, find_types, structured_data, to_markdown
 
 # Every URL of a site, from robots.txt, sitemaps and the start page's links.
 urls = asyncio.run(map_site("https://example.com", include=["*/blog/*"], limit=500))
@@ -84,7 +84,7 @@ products = find_types(data["json_ld"], "Product")
 
 ## Parsing
 
-Everything lives in `crawlwise.parsing`.
+Everything lives in `otakrawl.parsing`.
 
 ### Selector
 
@@ -96,9 +96,9 @@ link on the page as an absolute URL.
 
 **Adaptive selection.** Pass `auto_save=True` to store a fingerprint of the matched element
 (tag, attributes, text, position among its parents). Later, pass `adaptive=True`: if the query
-no longer matches, crawlwise picks the element on the new page that is most similar to the
+no longer matches, otakrawl picks the element on the new page that is most similar to the
 fingerprint, if the similarity is at least 0.55. Fingerprints are keyed by domain and by the
-query, or by `identifier=` when you give one, and are saved in `.crawlwise_adaptive.json`. Assign your own
+query, or by `identifier=` when you give one, and are saved in `.otakrawl_adaptive.json`. Assign your own
 `AdaptiveStore(path)` to `Selector.store` to save them elsewhere.
 
 ### Markdown
@@ -119,7 +119,7 @@ whole page.
 ## Mapping a site
 
 ```python
-from crawlwise.mapper import map_site
+from otakrawl.mapper import map_site
 
 urls = await map_site(
     "https://example.com",
@@ -139,7 +139,7 @@ A spider says where a crawl starts and how each page becomes items and new reque
 downloads anything itself.
 
 ```python
-from crawlwise.core import Item, Request, Spider
+from otakrawl.core import Item, Request, Spider
 
 
 class BlogSpider(Spider):
@@ -233,7 +233,7 @@ Each item passes through the pipelines in order. Subclass `Pipeline` and overrid
 the crawl fails.
 
 ```python
-from crawlwise.pipelines import CleanTextPipeline, DedupePipeline, JsonLinesPipeline, Pipeline
+from otakrawl.pipelines import CleanTextPipeline, DedupePipeline, JsonLinesPipeline, Pipeline
 
 
 class RequireTitle(Pipeline):

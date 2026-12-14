@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 #: Honest identification (MangaDex forbids spoofed User-Agents). Override it with
 #: your own contact details, e.g. "mytool/1.0 (+https://example.org/bot)".
-API_USER_AGENT = f"crawlwise/{__version__} (anime-manga metadata crawler; python-httpx)"
+API_USER_AGENT = f"otakrawl/{__version__} (anime-manga metadata crawler; python-httpx)"
 
 KINDS = ("anime", "manga")
 SEASONS = ("winter", "spring", "summer", "fall")

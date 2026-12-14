@@ -45,7 +45,7 @@ class BrowserFetcher(BaseFetcher):
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise ImportError(
-                'BrowserFetcher needs Playwright: pip install "crawlwise[browser]" '
+                'BrowserFetcher needs Playwright: pip install "otakrawl[browser]" '
                 "&& playwright install chromium"
             ) from exc
         try:

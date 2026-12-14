@@ -1,8 +1,8 @@
-"""crawlwise: an async web-crawling framework with adaptive selectors, LLM-ready Markdown
+"""otakrawl: an async web-crawling framework with adaptive selectors, LLM-ready Markdown
 and optional Claude-powered extraction.
 
-Optional pieces stay optional: ``anthropic`` (``crawlwise[ai]``) and ``playwright``
-(``crawlwise[browser]``) are imported only when used.
+Optional pieces stay optional: ``anthropic`` (``otakrawl[ai]``) and ``playwright``
+(``otakrawl[browser]``) are imported only when used.
 """
 
 import logging
@@ -20,7 +20,7 @@ from .downloader import (
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
-from .exceptions import CrawlwiseError, ExtractionError, SourceError
+from .exceptions import ExtractionError, OtakrawlError, SourceError
 from .mapper import map_site
 from .parsing import AdaptiveStore, Selector, SelectorList, structured_data, to_markdown
 from .pipelines import CleanTextPipeline, DedupePipeline, JsonLinesPipeline, Pipeline
@@ -34,7 +34,6 @@ __all__ = [
     "BaseMiddleware",
     "BrowserFetcher",
     "CleanTextPipeline",
-    "CrawlwiseError",
     "DedupePipeline",
     "DefaultHeadersMiddleware",
     "Engine",
@@ -43,6 +42,7 @@ __all__ = [
     "HttpFetcher",
     "Item",
     "JsonLinesPipeline",
+    "OtakrawlError",
     "Pipeline",
     "Request",
     "Response",
