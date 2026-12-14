@@ -1,4 +1,4 @@
-"""Generate crawlwise's sticker-style brand art: logo, mark and README banner.
+"""Generate otakrawl's sticker-style brand art: logo, mark and README banner.
 
 The letters are real glyph outlines (Fredoka Bold for the Latin wordmark, M PLUS
 Rounded 1c Black for the katakana), so the SVGs need no fonts to display.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 FILL, LINE, DEPTH, GLOSS = "#ffb0d9", "#ee4c9b", "#a01f63", "#ffffff"
 STICKER, SHADOW = "#ffffff", "#3a3d44"
-WORD, KANA = "crawlwise", "クロールワイズ"
+WORD, KANA = "otakrawl", "オタクロール"  # otaku + crawl, sharing the ク
 
 
 # ---- glyph outlines --------------------------------------------------------------
@@ -103,8 +103,8 @@ def web(cx: float, cy: float, r: float, spokes: int = 8, rings: int = 3, rot: fl
     return " ".join(d)
 
 
-def spider(cx: float, cy: float, s: float, body: str = DEPTH, eye: str = "#ffffff") -> str:
-    """A small round spider with eight bent legs and two shiny eyes."""
+def spider(cx: float, cy: float, s: float, body: str = DEPTH, eye: str = "#ffffff", blush: str | None = FILL) -> str:
+    """A small round spider with eight bent legs, cat ears, two shiny eyes and (optionally) blush."""
     legs = []
     for side in (-1, 1):
         for i, (ang, bend) in enumerate(((-40, -30), (-10, -14), (15, 10), (40, 28))):
@@ -118,10 +118,20 @@ def spider(cx: float, cy: float, s: float, body: str = DEPTH, eye: str = "#fffff
         f'<path d="{" ".join(legs)}" fill="none" stroke="{body}" stroke-width="{6 * s:.1f}" stroke-linecap="round"/>'
         f'<ellipse cx="{cx:.1f}" cy="{cy + 6 * s:.1f}" rx="{20 * s:.1f}" ry="{18 * s:.1f}" fill="{body}"/>'
         f'<circle cx="{cx:.1f}" cy="{cy - 12 * s:.1f}" r="{13 * s:.1f}" fill="{body}"/>'
+        # Cat ears: the otaku touch.
+        f'<path d="M{cx - 12 * s:.1f} {cy - 17 * s:.1f} L{cx - 15 * s:.1f} {cy - 33 * s:.1f} L{cx - 3 * s:.1f} {cy - 24 * s:.1f} Z '
+        f'M{cx + 12 * s:.1f} {cy - 17 * s:.1f} L{cx + 15 * s:.1f} {cy - 33 * s:.1f} L{cx + 3 * s:.1f} {cy - 24 * s:.1f} Z" '
+        f'fill="{body}" stroke="{body}" stroke-width="{2 * s:.1f}" stroke-linejoin="round"/>'
         f'<circle cx="{cx - 5 * s:.1f}" cy="{cy - 14 * s:.1f}" r="{4 * s:.1f}" fill="{eye}"/>'
         f'<circle cx="{cx + 5 * s:.1f}" cy="{cy - 14 * s:.1f}" r="{4 * s:.1f}" fill="{eye}"/>'
         f'<path d="M{cx - 9 * s:.1f} {cy + 2 * s:.1f} q{4 * s:.1f} {-6 * s:.1f} {9 * s:.1f} {-6 * s:.1f}" '
         f'fill="none" stroke="#ffffff" stroke-width="{3 * s:.1f}" stroke-linecap="round" opacity="0.6"/>'
+        + (
+            f'<ellipse cx="{cx - 9 * s:.1f}" cy="{cy - 7 * s:.1f}" rx="{3.2 * s:.1f}" ry="{2 * s:.1f}" fill="{blush}"/>'
+            f'<ellipse cx="{cx + 9 * s:.1f}" cy="{cy - 7 * s:.1f}" rx="{3.2 * s:.1f}" ry="{2 * s:.1f}" fill="{blush}"/>'
+            if blush
+            else ""
+        )
     )
 
 
@@ -199,7 +209,7 @@ def svg(w: float, h: float, body: str) -> str:
 
 # ---- assets --------------------------------------------------------------------------
 def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
-    """The full logo: bubbly ``crawlwise``, katakana under it, a web badge and two stars."""
+    """The full logo: bubbly ``otakrawl``, katakana under it, a web badge and two stars."""
     letters = latin.run(WORD, 190, 70, 230, tracking=4)
     jitter = [(-6, 2), (4, -4), (-3, 4), (5, -3), (-4, 2), (3, -4), (-5, 3), (4, -2), (-3, 3)]
     x0, x1 = width(letters)
@@ -219,10 +229,10 @@ def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
 
 
 def mark(latin: Glyphs, flat: bool = False) -> str:
-    """Square icon: one bubble ``c`` and the web badge."""
-    c = latin.run("c", 520, 0, 0)[0]
+    """Square icon: one bubble ``o`` and the web badge."""
+    c = latin.run("o", 520, 0, 0)[0]
     dx, dy = 230 - c["cx"], 220 - c["cy"]
-    c = latin.run("c", 520, dx, dy)
+    c = latin.run("o", 520, dx, dy)
     body = (f'<g transform="rotate(-8 256 256)">'
             f'{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat)}</g>\n'
             f'{badge(380, 380, 92, sticker=not flat)}')
@@ -241,17 +251,22 @@ def banner(word: str, ww: float, wh: float) -> str:
     def p_spider(x: float, y: float) -> str:
         # Solid silhouette: explicit strokes inside would ignore the pattern's stroke-opacity.
         return (f'<path d="M{x} {y - 80} L{x} {y - 14}" stroke-width="7"/>'
-                f'<g opacity="0.09" stroke-opacity="1">{spider(x, y, 1.2, body="#ffffff", eye="#25172a")}</g>')
+                f'<g opacity="0.09" stroke-opacity="1">'
+                f'{spider(x, y, 1.2, body="#ffffff", eye="#25172a", blush=None)}</g>')
 
-    def p_page(x: float, y: float) -> str:
-        return (f'<g transform="translate({x - 45} {y - 55})" fill="none" stroke-width="8" stroke-linecap="round" '
-                'stroke-linejoin="round"><path d="M0 0 H62 L90 28 V110 H0 Z M62 0 V28 H90"/>'
-                '<path d="M30 52 L16 66 L30 80 M60 52 L74 66 L60 80 M50 48 L40 84"/></g>')
+    def p_speech(x: float, y: float) -> str:
+        """A manga speech bubble shouting "!"."""
+        return (f'<g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">'
+                f'<path d="M{x - 18} {y + 34} L{x - 34} {y + 62} L{x + 4} {y + 38}"/>'
+                f'<ellipse cx="{x}" cy="{y}" rx="58" ry="42"/>'
+                f'<path d="M{x} {y - 22} V{y + 6} M{x} {y + 20} V{y + 21}"/></g>')
 
-    def p_globe(x: float, y: float) -> str:
-        return (f'<g fill="none" stroke-width="8"><circle cx="{x}" cy="{y}" r="50"/>'
-                f'<ellipse cx="{x}" cy="{y}" rx="22" ry="50"/><path d="M{x - 50} {y} H{x + 50} '
-                f'M{x - 43} {y - 25} H{x + 43} M{x - 43} {y + 25} H{x + 43}"/></g>')
+    def p_sakura(x: float, y: float) -> str:
+        """A five-petal cherry blossom, each petal notched at the tip."""
+        petal = "M0 0 C-22 -18 -20 -44 -8 -52 L0 -44 L8 -52 C20 -44 22 -18 0 0 Z"
+        petals = "".join(f'<path d="{petal}" transform="translate({x} {y}) rotate({72 * i})"/>' for i in range(5))
+        return (f'<g fill="none" stroke-width="7" stroke-linejoin="round">{petals}'
+                f'<circle cx="{x}" cy="{y}" r="7"/></g>')
 
     def p_star(x: float, y: float) -> str:
         return f'<path d="{star(x, y, 40, inner=0.48)}" fill="none" stroke-width="8" stroke-linejoin="round"/>'
@@ -261,7 +276,7 @@ def banner(word: str, ww: float, wh: float) -> str:
         return (f'<path d="M{x} {y - r} Q{x} {y} {x + r} {y} Q{x} {y} {x} {y + r} Q{x} {y} {x - r} {y} '
                 f'Q{x} {y} {x} {y - r} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>')
 
-    pattern = [p_web, p_page, p_star, p_spider, p_globe, p_sparkle]
+    pattern = [p_web, p_speech, p_star, p_spider, p_sakura, p_sparkle]
     icons, k = [], 0
     for row in range(6):
         for col in range(9):
