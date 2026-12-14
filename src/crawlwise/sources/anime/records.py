@@ -124,7 +124,8 @@ def _lower(value: str | None) -> str | None:
     return value.strip().lower() or None if value else None
 
 
-def _status(value: str | None) -> str | None:
+def normalize_status(value: str | None) -> str | None:
+    """Any source's status word -> the :data:`STATUS` vocabulary ("Finished Airing" -> "finished")."""
     v = _lower(value)
     return STATUS.get(v, v.replace(" ", "_")) if v else None
 
@@ -246,7 +247,7 @@ def from_anilist(m: dict[str, Any]) -> MediaRecord:
         title_english=title.get("english"),
         title_native=title.get("native"),
         alt_titles=m.get("synonyms"),
-        status=_status(m.get("status")),
+        status=normalize_status(m.get("status")),
         episodes=m.get("episodes"),
         chapters=m.get("chapters"),
         volumes=m.get("volumes"),
@@ -282,7 +283,7 @@ def from_jikan(d: dict[str, Any], kind: str) -> MediaRecord:
         title_english=d.get("title_english"),
         title_native=d.get("title_japanese"),
         alt_titles=[*(d.get("title_synonyms") or []), *(_get(t, "title") for t in d.get("titles") or [])],
-        status=_status(d.get("status")),
+        status=normalize_status(d.get("status")),
         episodes=d.get("episodes"),
         chapters=d.get("chapters"),
         volumes=d.get("volumes"),
@@ -333,7 +334,7 @@ def from_mangadex(d: dict[str, Any]) -> MediaRecord:
         title_english=titles.get("en") or alt_in("en"),
         title_native=alt_in(lang) if lang else None,
         alt_titles=[*titles.values(), *(v for t in alts for v in t.values())],
-        status=_status(a.get("status")),
+        status=normalize_status(a.get("status")),
         # Filled by MangaDex only once a final chapter is known.
         chapters=_number(a.get("lastChapter")),
         volumes=_number(a.get("lastVolume")),
