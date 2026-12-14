@@ -28,6 +28,10 @@ All notable changes to otakrawl are listed here. The format follows
   run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
   are stored in `.otakrawl_adaptive.json`.
 - New logo and banner.
+- **robots.txt follows RFC 9309 on errors:** a `5xx`, a `429` or a network error now disallows
+  the site (`meta["robots_unreachable"]`) and is retried after `unreachable_retry` seconds;
+  before, it allowed everything. robots.txt is fetched over one shared client with the crawler's
+  User-Agent.
 - **The default User-Agent is now `otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`**
   instead of a rotating browser identity, and robots.txt rules for `otakrawl` apply to it.
   Rotation is opt-in: `rotate_user_agents = True` on a spider, or

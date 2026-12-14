@@ -178,7 +178,12 @@ class Engine:
                 return
             response = result
         if response.status >= 400:
-            key = "robots_blocked" if request.meta.get("robots_blocked") else f"status_{response.status}"
+            if request.meta.get("robots_unreachable"):
+                key = "robots_unreachable"
+            elif request.meta.get("robots_blocked"):
+                key = "robots_blocked"
+            else:
+                key = f"status_{response.status}"
             self.stats[key] += 1
             return
         callback = request.callback or self.spider.parse

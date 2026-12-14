@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import random
+from typing import Any
+
+import httpx
+import pytest
 
 from otakrawl.core import Request, Response
 from otakrawl.downloader import (
@@ -12,7 +16,7 @@ from otakrawl.downloader import (
     FetcherRouter,
     RobotsTxtMiddleware,
 )
-from otakrawl.downloader.middlewares import DEFAULT_USER_AGENT
+from otakrawl.downloader.middlewares import DEFAULT_USER_AGENT, robots
 
 from .conftest import FakeFetcher
 
@@ -93,3 +97,74 @@ def test_engine_obeys_robots_rules_for_its_own_name() -> None:
         "User-agent: otakrawl\nContent-Signal: ai-train=no\n", agent.agent
     )
     assert signals == {"ai-train": "no"}
+
+
+# --- robots.txt availability (RFC 9309) ---------------------------------------------------
+
+
+def _robots(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[httpx.Request]:
+    """Serve robots.txt with ``answer(request)``; returns the requests made."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        result: httpx.Response = answer(request)
+        return result
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        robots.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    return seen
+
+
+def _ask(mw: RobotsTxtMiddleware, *urls: str) -> list[Response | None]:
+    async def go() -> list[Response | None]:
+        try:
+            return [await mw.process_request(Request(u)) for u in urls]
+        finally:
+            await mw.close()
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("status", [500, 503, 429])
+def test_robots_server_errors_disallow_everything(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    _robots(monkeypatch, lambda r: httpx.Response(status))
+    [blocked] = _ask(RobotsTxtMiddleware(), "https://site.example/page")
+    assert blocked is not None and blocked.status == 403
+    assert blocked.request.meta["robots_unreachable"] is True
+
+
+def test_robots_network_error_disallows_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _robots(monkeypatch, refuse)
+    [blocked] = _ask(RobotsTxtMiddleware(), "https://site.example/page")
+    assert blocked is not None and blocked.request.meta["robots_unreachable"] is True
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_robots_client_errors_allow_everything(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    _robots(monkeypatch, lambda r: httpx.Response(status))
+    assert _ask(RobotsTxtMiddleware(), "https://site.example/page") == [None]
+
+
+def test_unreachable_robots_is_asked_again_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([httpx.Response(503), httpx.Response(200, text="User-agent: *\nDisallow:\n")])
+    seen = _robots(monkeypatch, lambda r: next(answers))
+    mw = RobotsTxtMiddleware(unreachable_retry=0)
+    first, second = _ask(mw, "https://site.example/a", "https://site.example/b")
+    assert first is not None and second is None
+    assert len(seen) == 2
+
+
+def test_robots_is_fetched_once_with_a_real_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _robots(monkeypatch, lambda r: httpx.Response(200, text="User-agent: *\nDisallow: /x\n"))
+    results = _ask(
+        RobotsTxtMiddleware(), "https://site.example/a", "https://site.example/x", "https://site.example/b"
+    )
+    assert [r is None for r in results] == [True, False, True]
+    assert len(seen) == 1
+    assert seen[0].headers["user-agent"] == DEFAULT_USER_AGENT

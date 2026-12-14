@@ -290,9 +290,13 @@ Built in:
   `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
   owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
   a common browser identity per request instead; use it only where the site allows it.
-- **`RobotsTxtMiddleware(agent="*")`**: downloads each site's `robots.txt` once and answers
-  disallowed requests with a synthetic `403` and `meta["robots_blocked"] = True`, without contacting
-  the site. `Content-Signal` lines (such as `ai-train=no`) end up in `meta["content_signal"]`.
+- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0)`**: downloads each site's `robots.txt`
+  once, with the crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
+  `meta["robots_blocked"] = True`, without contacting the site. `Content-Signal` lines (such as
+  `ai-train=no`) end up in `meta["content_signal"]`. As RFC 9309 asks, a `robots.txt` answering
+  `4xx` means no rules, while a `5xx`, a `429` or a network error disallows the whole site
+  (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
+  `unreachable_retry` seconds later.
 - **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below

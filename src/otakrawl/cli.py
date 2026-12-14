@@ -76,6 +76,8 @@ def _jsonl(records: Iterable[dict[str, Any]]) -> str:
 
 def _why_empty(stats: Counter[str]) -> str:
     """Engine stats -> a short reason a crawl produced nothing."""
+    if stats["robots_unreachable"]:
+        return "the site's robots.txt could not be read, so nothing may be fetched yet"
     if stats["robots_blocked"]:
         return "robots.txt disallows it"
     statuses = sorted(k.removeprefix("status_") for k in stats if k.startswith("status_"))
