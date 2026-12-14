@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from collections import Counter
+from collections.abc import AsyncIterator
+from typing import Any
+
+from ..downloader.fetcher import FetcherRouter
+from ..downloader.middlewares import (
+    AutoThrottleMiddleware,
+    BaseMiddleware,
+    DefaultHeadersMiddleware,
+    RetryMiddleware,
+    RobotsTxtMiddleware,
+)
+from ..pipelines import Pipeline
+from .models import Item, Request, Response
+from .scheduler import Scheduler
+from .spider import Spider
+
+log = logging.getLogger(__name__)
+
+class Engine:
+    """Runs one spider to completion.
+
+    Args:
+        spider: The spider to run. Its ``custom_settings`` override the keyword arguments below.
+        concurrency: Number of requests in flight at once.
+        max_depth: Maximum link depth from the start requests.
+        max_pages: Page budget (``None`` = unlimited).
+        middlewares: Replaces the default stack. The default is
+            ``[RobotsTxt (if obey_robots), DefaultHeaders, Retry, AutoThrottle]``.
+            AutoThrottle is last so that, in reverse order, it sees every response
+            (429s included) before Retry turns it into a new request.
+        pipelines: Item pipelines, run in order.
+        fetcher: Download router; defaults to HTTP with browser escalation.
+        obey_robots: Check robots.txt before every request.
+    """
+
+    def __init__(
+        self,
+        spider: Spider,
+        *,
+        concurrency: int = 8,
+        max_depth: int = 3,
+        max_pages: int | None = None,
+        middlewares: list[BaseMiddleware] | None = None,
+        pipelines: list[Pipeline] | None = None,
+        fetcher: FetcherRouter | None = None,
+        obey_robots: bool = True,
+    ) -> None:
+        self.spider = spider
+        settings = {
+            "concurrency": concurrency,
+            "max_depth": max_depth,
+            "max_pages": max_pages,
+            **spider.custom_settings,
+        }
+        self.concurrency: int = settings["concurrency"]
+        if self.concurrency < 1:
+            # Zero workers would "finish" at once and silently return no items.
+            raise ValueError(f"concurrency must be at least 1, got {self.concurrency}")
+        self.scheduler = Scheduler(
+            max_depth=settings["max_depth"],
+            allowed_domains=spider.allowed_domains,
+            max_pages=settings["max_pages"],
+        )
+        if middlewares is None:
+            middlewares = [
+                DefaultHeadersMiddleware(user_agent=spider.user_agent),
+                RetryMiddleware(),
+                AutoThrottleMiddleware(site_delays=spider.site_delays),
+            ]
+            if obey_robots:
+                # Rules for the spider's own bot name apply to it, not only the "*" group.
+                middlewares.insert(0, RobotsTxtMiddleware(agent=spider.user_agent or "*"))
+        self.middlewares = middlewares
+        self.pipelines = pipelines or []
+        self.fetcher = fetcher or FetcherRouter()
+        self.stats: Counter[str] = Counter()
+        self.items: list[Item] = []
+        self._wakeup = asyncio.Event()
+        self._active = 0
+
+    async def run(self) -> list[Item]:
+        """Run the crawl and return every item that survived the pipelines."""
+        opened: list[Pipeline] = []
+        try:
+            for p in self.pipelines:
+                await p.open()
+                opened.append(p)
+            for req in self.spider.start_requests():
+                self.scheduler.enqueue(req)
+            workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
+            await asyncio.gather(*workers)
+        finally:
+            await self._shutdown(opened)
+        log.info("Finished %s:%s", self.spider.name, dict(self.stats))
+        return self.items
+
+    async def _shutdown(self, pipelines: list[Pipeline]) -> None:
+        """Close every opened pipeline and the fetcher, even if one of them fails."""
+        error: BaseException | None = None
+        for p in pipelines:
+            try:
+                await p.close()
+            except Exception as exc:
+                log.exception("Closing pipeline %r failed", p)
+                error = error or exc
+        try:
+            await self.fetcher.close()
+        except Exception as exc:
+            log.exception("Closing fetcher failed")
+            error = error or exc
+        if error is not None:
+            raise error
+
+    async def _worker(self) -> None:
+        while True:
+            request = self.scheduler.next_request()
+            if request is None:
+                # Queue empty and nobody busy: nothing can add work any more.
+                if self._active == 0:
+                    self._wakeup.set()
+                    return
+                self._wakeup.clear()
+                # The timeout guards against a missed wake-up.
+                try:
+                    await asyncio.wait_for(self._wakeup.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            self._active += 1
+            try:
+                await self._process(request)
+            except Exception as exc:  # one bad page must not stop the crawl
+                self.stats["errors"] += 1
+                log.warning("Error on %s: %r", request.url, exc)
+            finally:
+                self._active -= 1
+                self._wakeup.set()
+
+    async def _process(self, request: Request) -> None:
+        response: Response | None = None
+        ran = len(self.middlewares)
+        for i, mw in enumerate(self.middlewares):
+            response = await mw.process_request(request)
+            if response is not None:  # short-circuit, e.g. blocked by robots.txt
+                ran = i
+                break
+        if response is None:
+            try:
+                response = await self.fetcher.fetch(request)
+            except Exception as exc:
+                for mw in reversed(self.middlewares):
+                    retry = await mw.process_exception(request, exc)
+                    if retry is not None:
+                        self._reschedule(retry, reason=repr(exc))
+                        return
+                raise
+            self.stats["pages"] += 1
+        # Only middlewares that saw the request see the response: a robots.txt
+        # block was never downloaded, so AutoThrottle must not time it.
+        for mw in reversed(self.middlewares[:ran]):
+            result = await mw.process_response(request, response)
+            if isinstance(result, Request):
+                self._reschedule(result, reason=f"status {response.status}")
+                return
+            response = result
+        if response.status >= 400:
+            key = "robots_blocked" if request.meta.get("robots_blocked") else f"status_{response.status}"
+            self.stats[key] += 1
+            return
+        callback = request.callback or self.spider.parse
+        async for output in self._iterate(callback(response)):
+            await self._handle_output(output)
+
+    def _enqueue(self, request: Request) -> bool:
+        """Queue a request and wake idle workers, which would otherwise wait for a poll."""
+        if not self.scheduler.enqueue(request):
+            return False
+        self._wakeup.set()
+        return True
+
+    def _reschedule(self, request: Request, reason: str) -> None:
+        if self._enqueue(request):
+            self.stats["retries"] += 1
+            log.debug("Retrying %s (%s)", request.url, reason)
+        else:
+            self.stats["retries_dropped"] += 1
+            log.warning("Could not re-schedule %s (%s)", request.url, reason)
+
+    @staticmethod
+    async def _iterate(result: Any) -> AsyncIterator[Any]:
+        """Normalise every callback style into one async stream of outputs."""
+        if inspect.isasyncgen(result):
+            async for x in result:
+                yield x
+            return
+        if inspect.iscoroutine(result):
+            result = await result
+        # A single record or request; iterating a dict would yield its keys.
+        if isinstance(result, (dict, Request)):
+            yield result
+        elif result is not None:
+            for x in result:
+                if x is not None:
+                    yield x
+
+    async def _handle_output(self, output: Any) -> None:
+        if isinstance(output, Request):
+            if self._enqueue(output):
+                self.stats["scheduled"] += 1
+            return
+        item = output if isinstance(output, Item) else Item(output)
+        for p in self.pipelines:
+            processed = await p.process_item(item)
+            if processed is None:
+                self.stats["dropped"] += 1
+                return
+            item = processed
+        self.items.append(item)
+        self.stats["items"] += 1
+
+
+def crawl(spider: Spider, **engine_kwargs: Any) -> list[Item]:
+    """Run a spider synchronously and return its items.
+
+    Uses :func:`asyncio.run`, so it cannot be called from a running event loop
+    (e.g. Jupyter); there, use ``await Engine(spider).run()``.
+    """
+    return asyncio.run(Engine(spider, **engine_kwargs).run())
