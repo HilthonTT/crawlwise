@@ -94,8 +94,14 @@ def _why_empty(stats: Counter[str]) -> str:
 # --- commands -------------------------------------------------------------------
 
 
+def _engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """Engine options shared by every crawling command."""
+    return {"cache_dir": args.cache} if getattr(args, "cache", None) else {}
+
+
 def _cmd_markdown(args: argparse.Namespace) -> Outcome:
-    engine = Engine(_PageSpider(args.url, only_main=not args.full_page), max_depth=0, concurrency=1)
+    spider = _PageSpider(args.url, only_main=not args.full_page)
+    engine = Engine(spider, max_depth=0, concurrency=1, **_engine_kwargs(args))
     items = asyncio.run(engine.run())
     if not items:
         return Outcome.failed(f"could not fetch {args.url}: {_why_empty(engine.stats)}")
@@ -110,15 +116,17 @@ def _cmd_map(args: argparse.Namespace) -> Outcome:
 
 
 def _cmd_anime_lookup(args: argparse.Namespace) -> Outcome:
-    records = asyncio.run(lookup(args.query, kind=args.kind, sources=args.source, pages=args.pages))
+    records = asyncio.run(
+        lookup(args.query, kind=args.kind, sources=args.source, pages=args.pages, **_engine_kwargs(args))
+    )
     if not records:
         return Outcome.failed(f"nothing found for {args.query!r}")
     return Outcome(_jsonl(records))
 
 
-def _crawl(spider: Spider, nothing: str, hint_404: str = "") -> Outcome:
+def _crawl(args: argparse.Namespace, spider: Spider, nothing: str, hint_404: str = "") -> Outcome:
     """Run one spider; its items as JSON Lines, or why there were none."""
-    engine = Engine(spider)
+    engine = Engine(spider, **_engine_kwargs(args))
     items = asyncio.run(engine.run())
     if items:
         return Outcome(_jsonl(items))
@@ -130,24 +138,26 @@ def _crawl(spider: Spider, nothing: str, hint_404: str = "") -> Outcome:
 
 def _cmd_anime_season(args: argparse.Namespace) -> Outcome:
     spider = AniListSpider(season=args.season, year=args.year, pages=args.pages)
-    return _crawl(spider, f"no titles for {args.season} {args.year}")
+    return _crawl(args, spider, f"no titles for {args.season} {args.year}")
 
 
 def _cmd_anime_airing(args: argparse.Namespace) -> Outcome:
     spider = AiringScheduleSpider(days=args.days, include_adult=args.include_adult)
-    return _crawl(spider, f"nothing airing in the next {args.days:g} days")
+    return _crawl(args, spider, f"nothing airing in the next {args.days:g} days")
 
 
 def _cmd_anime_list(args: argparse.Namespace) -> Outcome:
     spider = AniListUserListSpider(args.user, kind=args.kind, statuses=args.status)
-    return _crawl(spider, f"no {args.kind} list entries for {args.user}", "unknown user, or a private list")
+    return _crawl(
+        args, spider, f"no {args.kind} list entries for {args.user}", "unknown user, or a private list"
+    )
 
 
 def _cmd_manga_chapters(args: argparse.Namespace) -> Outcome:
     spider = MangaDexChapterSpider(
         args.manga, languages=args.lang or ["en"], pages=args.pages, newest_first=not args.oldest_first
     )
-    return _crawl(spider, f"no chapters for {args.manga}")
+    return _crawl(args, spider, f"no chapters for {args.manga}")
 
 
 # --- parser ---------------------------------------------------------------------
@@ -178,6 +188,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="-v: info, -vv: debug logging")
     parser.add_argument("-o", "--output", help="write to this file instead of stdout (UTF-8)")
+    parser.add_argument(
+        "--cache",
+        metavar="DIR",
+        help="keep responses in DIR for 24 hours and replay them instead of fetching again",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("markdown", help="print one page as Markdown")

@@ -176,3 +176,9 @@ def test_japanese_titles_survive_a_pipe() -> None:
     )
     assert p.returncode == 0, p.stderr.decode(errors="replace")
     assert p.stdout.decode("utf-8").strip() == '{"title": "葬送のフリーレン"}'
+
+
+def test_cache_option_reaches_every_engine(tmp_path: Path) -> None:
+    args = cli.build_parser().parse_args(["--cache", str(tmp_path), "anime", "airing"])
+    assert cli._engine_kwargs(args) == {"cache_dir": str(tmp_path)}
+    assert cli._engine_kwargs(cli.build_parser().parse_args(["anime", "airing"])) == {}

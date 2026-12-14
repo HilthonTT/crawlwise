@@ -25,6 +25,8 @@ All notable changes to otakrawl are listed here. The format follows
 - The `http2` extra, and a clear error when `HttpFetcher(http2=True)` lacks it.
 - Resumable crawls: `Engine(job_dir=...)` saves the queue and duplicate filter when a crawl stops
   early, and the next run continues from there.
+- `HttpCacheMiddleware` and `Engine(cache_dir=...)`, plus `--cache DIR` on the command line:
+  replay responses from disk while developing spiders.
 - `Engine.stream()` yields items as they are produced; `Engine(keep_items=False)` stops collecting
   them, for crawls whose items a pipeline already writes out.
 - `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.

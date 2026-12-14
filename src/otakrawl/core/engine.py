@@ -14,6 +14,7 @@ from ..downloader.middlewares import (
     AutoThrottleMiddleware,
     BaseMiddleware,
     DefaultHeadersMiddleware,
+    HttpCacheMiddleware,
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
@@ -36,7 +37,7 @@ class Engine:
         max_depth: Maximum link depth from the start requests.
         max_pages: Page budget (``None`` = unlimited).
         middlewares: Replaces the default stack. The default is
-            ``[RobotsTxt (if obey_robots), DefaultHeaders, Retry, AutoThrottle]``.
+            ``[HttpCache (if cache_dir), RobotsTxt (if obey_robots), DefaultHeaders, Retry, AutoThrottle]``.
             AutoThrottle is last so that, in reverse order, it sees every response
             (429s included) before Retry turns it into a new request.
         pipelines: Item pipelines, run in order.
@@ -51,6 +52,9 @@ class Engine:
             Requests whose callback is not a method of the spider, or whose
             ``meta`` is not JSON, cannot be saved. Pages that were being
             processed when the crawl stopped are fetched again on resume.
+        cache_dir: Keep responses in this folder and replay them on later runs
+            (:class:`~otakrawl.downloader.middlewares.HttpCacheMiddleware`, 24 h).
+            Added in front of ``middlewares`` when those are given too.
     """
 
     def __init__(
@@ -66,6 +70,7 @@ class Engine:
         obey_robots: bool = True,
         keep_items: bool = True,
         job_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
     ) -> None:
         self.spider = spider
         settings = {
@@ -92,6 +97,11 @@ class Engine:
             if obey_robots:
                 # Rules for the bot's own name apply to it, not only the "*" group.
                 middlewares.insert(0, RobotsTxtMiddleware(agent=spider.user_agent or DEFAULT_USER_AGENT))
+        else:
+            middlewares = list(middlewares)
+        if cache_dir is not None:
+            # First: a cached page needs no robots check, headers, retry or throttling.
+            middlewares.insert(0, HttpCacheMiddleware(cache_dir))
         self.middlewares = middlewares
         self.pipelines = pipelines or []
         self.fetcher = fetcher or FetcherRouter()
@@ -252,7 +262,7 @@ class Engine:
         ran = len(self.middlewares)
         for i, mw in enumerate(self.middlewares):
             response = await mw.process_request(request)
-            if response is not None:  # short-circuit, e.g. blocked by robots.txt
+            if response is not None:  # short-circuit, e.g. blocked by robots.txt or cached
                 ran = i
                 break
         if response is None:
@@ -266,6 +276,8 @@ class Engine:
                         return
                 raise
             self.stats["pages"] += 1
+        elif request.meta.get("cached"):
+            self.stats["cached"] += 1
         # Only middlewares that saw the request see the response: a robots.txt
         # block was never downloaded, so AutoThrottle must not time it.
         for mw in reversed(self.middlewares[:ran]):

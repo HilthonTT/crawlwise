@@ -253,3 +253,13 @@ def test_a_job_folder_belongs_to_one_spider(tmp_path: Path) -> None:
     other.name = "other"
     with pytest.raises(ValueError, match="belongs to spider"):
         run_spider(other, FakeFetcher(_page), job_dir=tmp_path)
+
+
+def test_http_cache_replays_responses(tmp_path: Path) -> None:
+    first = FakeFetcher(_page)
+    run_spider(Pages(), first, cache_dir=tmp_path)
+    again = FakeFetcher(_page)
+    items, engine = run_spider(Pages(), again, cache_dir=tmp_path)
+    assert len(first.requests) == 6
+    assert again.requests == []
+    assert len(items) == 6 and engine.stats["cached"] == 6

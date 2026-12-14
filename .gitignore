@@ -224,3 +224,4 @@ __marimo__/
 
 # otakrawl adaptive-selector fingerprints
 .otakrawl_adaptive.json
+.otakrawl_cache/

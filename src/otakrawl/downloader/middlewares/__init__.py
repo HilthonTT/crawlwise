@@ -1,4 +1,5 @@
 from .base import BaseMiddleware
+from .cache import HttpCacheMiddleware
 from .headers import DEFAULT_USER_AGENT, DefaultHeadersMiddleware
 from .retry import RetryMiddleware
 from .robots import RobotsTxtMiddleware
@@ -9,6 +10,7 @@ __all__ = [
     "AutoThrottleMiddleware",
     "BaseMiddleware",
     "DefaultHeadersMiddleware",
+    "HttpCacheMiddleware",
     "RetryMiddleware",
     "RobotsTxtMiddleware",
     "retry_after_seconds",

@@ -154,7 +154,8 @@ otakrawl map https://example.com --include "*/anime/*" --limit 500
 Output is UTF-8 on every platform, so Japanese titles survive a pipe into `jq`. Exit codes: `0`
 results, `1` nothing found or the source failed (the reason is on stderr), `2` bad arguments,
 `130` interrupted. `-o FILE` writes the result to a file, and leaves an existing file alone when
-the command fails. `-v` logs each request.
+the command fails. `-v` logs each request. `--cache DIR` keeps responses in `DIR` for 24 hours
+and replays them, which saves the sources' rate limits while you experiment.
 
 ## Parsing
 
@@ -268,6 +269,7 @@ engine = Engine(
     pipelines=[JsonLinesPipeline("posts.jsonl")],
     keep_items=False,          # the pipeline writes them out: don't also keep them in memory
     job_dir="jobs/blog",       # resumable: Ctrl+C now, run again later to continue
+    cache_dir=".otakrawl_cache",  # replay responses from disk for 24 hours
 )
 await engine.run()
 
@@ -282,6 +284,7 @@ async for item in Engine(BlogSpider()).stream():  # items as they come, none kep
 | `obey_robots=True` | Check `robots.txt` before every request. |
 | `keep_items=True` | Collect items for `run()` to return. Turn it off for large crawls. |
 | `job_dir` | If the crawl stops early (Ctrl+C, cancellation, an error), its queue and duplicate filter are saved in this folder, and the next run with it continues from there. A finished crawl clears it. Callbacks must be methods of the spider and `meta` must be JSON to be saved; pages being processed at the stop are fetched again. |
+| `cache_dir` | Put `HttpCacheMiddleware` first in the stack. |
 
 ## Scheduler
 
@@ -336,6 +339,10 @@ Built in:
   `4xx` means no rules, while a `5xx`, a `429` or a network error disallows the whole site
   (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
   `unreachable_retry` seconds later.
+- **`HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None)`**: keeps
+  `2xx` responses on disk, keyed by method, canonical URL and body, and answers repeats from
+  there with `meta["cached"] = True`. Meant for developing spiders; off unless you add it or pass
+  `cache_dir` to the engine.
 - **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
@@ -374,7 +381,8 @@ Read a site's terms and `robots.txt`, prefer its official API when it has one, k
 rate low, and don't collect personal data you have no right to. You are responsible for following
 the laws where you live. Keep `RobotsTxtMiddleware` and `AutoThrottleMiddleware` on, and set an
 honest `user_agent` with a way to contact you (otakrawl's default names itself, but only you can
-say who runs the crawl).
+say who runs the crawl). While you develop a spider, `cache_dir` keeps you from fetching the
+same pages again and again.
 
 ## Development
 

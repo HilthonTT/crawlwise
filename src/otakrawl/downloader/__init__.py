@@ -6,6 +6,7 @@ from .middlewares import (
     AutoThrottleMiddleware,
     BaseMiddleware,
     DefaultHeadersMiddleware,
+    HttpCacheMiddleware,
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "BrowserFetcher",
     "DefaultHeadersMiddleware",
     "FetcherRouter",
+    "HttpCacheMiddleware",
     "HttpFetcher",
     "RetryMiddleware",
     "RobotsTxtMiddleware",
