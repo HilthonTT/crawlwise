@@ -285,9 +285,11 @@ Middlewares wrap each fetch. Subclass `BaseMiddleware` and override any of three
 
 Built in:
 
-- **`DefaultHeadersMiddleware(user_agent=None)`**: fills in `User-Agent`, `Accept` and
-  `Accept-Language` unless the request set them. With no `user_agent`, it rotates common browser
-  identities; APIs usually want an honest one.
+- **`DefaultHeadersMiddleware(user_agent=None, rotate=False)`**: fills in `User-Agent`, `Accept`
+  and `Accept-Language` unless the request set them. With no `user_agent` it sends
+  `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
+  owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
+  a common browser identity per request instead; use it only where the site allows it.
 - **`RobotsTxtMiddleware(agent="*")`**: downloads each site's `robots.txt` once and answers
   disallowed requests with a synthetic `403` and `meta["robots_blocked"] = True`, without contacting
   the site. `Content-Signal` lines (such as `ai-train=no`) end up in `meta["content_signal"]`.
@@ -327,7 +329,8 @@ pipelines = [
 Read a site's terms and `robots.txt`, prefer its official API when it has one, keep your request
 rate low, and don't collect personal data you have no right to. You are responsible for following
 the laws where you live. Keep `RobotsTxtMiddleware` and `AutoThrottleMiddleware` on, and set an
-honest `user_agent` with a way to contact you.
+honest `user_agent` with a way to contact you (otakrawl's default names itself, but only you can
+say who runs the crawl).
 
 ## Development
 

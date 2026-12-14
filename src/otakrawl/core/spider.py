@@ -19,8 +19,11 @@ class Spider:
             The default :meth:`parse` saves each page as Markdown and follows its links.
         allowed_domains: Domain whitelist (subdomains included); ``None`` allows all.
         custom_settings: Overrides for engine settings (``concurrency``, ``max_depth``, ``max_pages``).
-        user_agent: Fixed User-Agent; ``None`` rotates common browser identities.
-            APIs usually require an honest one, e.g. ``"MyBot/1.0 (+https://me.example)"``.
+        user_agent: Fixed User-Agent, e.g. ``"MyBot/1.0 (+https://me.example)"``; robots.txt
+            rules for its product token apply. ``None`` sends otakrawl's own
+            (:data:`~otakrawl.downloader.middlewares.DEFAULT_USER_AGENT`).
+        rotate_user_agents: With no ``user_agent``, send a common desktop browser identity
+            instead, picked per request. Off by default: use it only where a site allows it.
         site_delays: Minimum seconds between two requests to one host,
             e.g. ``{"api.jikan.moe": 1.2}``, to stay under a published rate limit.
     """
@@ -31,6 +34,7 @@ class Spider:
     allowed_domains: list[str] | None = None
     custom_settings: dict[str, Any] = {}
     user_agent: str | None = None
+    rotate_user_agents: bool = False
     site_delays: dict[str, float] = {}
 
     def start_requests(self) -> Iterable[Request]:

@@ -28,6 +28,10 @@ All notable changes to otakrawl are listed here. The format follows
   run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
   are stored in `.otakrawl_adaptive.json`.
 - New logo and banner.
+- **The default User-Agent is now `otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`**
+  instead of a rotating browser identity, and robots.txt rules for `otakrawl` apply to it.
+  Rotation is opt-in: `rotate_user_agents = True` on a spider, or
+  `DefaultHeadersMiddleware(rotate=True)`.
 - Dev tools are pinned to a minor version; `scripts/` is linted and formatted in CI.
 
 ### Earlier work

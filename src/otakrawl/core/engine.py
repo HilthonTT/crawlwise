@@ -9,6 +9,7 @@ from typing import Any
 
 from ..downloader.fetcher import FetcherRouter
 from ..downloader.middlewares import (
+    DEFAULT_USER_AGENT,
     AutoThrottleMiddleware,
     BaseMiddleware,
     DefaultHeadersMiddleware,
@@ -70,13 +71,13 @@ class Engine:
         )
         if middlewares is None:
             middlewares = [
-                DefaultHeadersMiddleware(user_agent=spider.user_agent),
+                DefaultHeadersMiddleware(user_agent=spider.user_agent, rotate=spider.rotate_user_agents),
                 RetryMiddleware(),
                 AutoThrottleMiddleware(site_delays=spider.site_delays),
             ]
             if obey_robots:
-                # Rules for the spider's own bot name apply to it, not only the "*" group.
-                middlewares.insert(0, RobotsTxtMiddleware(agent=spider.user_agent or "*"))
+                # Rules for the bot's own name apply to it, not only the "*" group.
+                middlewares.insert(0, RobotsTxtMiddleware(agent=spider.user_agent or DEFAULT_USER_AGENT))
         self.middlewares = middlewares
         self.pipelines = pipelines or []
         self.fetcher = fetcher or FetcherRouter()
