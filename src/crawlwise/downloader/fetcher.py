@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import logging
 
-from crawlwise.core.models import Request, Response
-from crawlwise.downloader.base import BaseFetcher
-from crawlwise.downloader.browser import BrowserFetcher
-from crawlwise.downloader.http import HttpFetcher
+from ..core.models import Request, Response
+from .base import BaseFetcher
+from .browser import BrowserFetcher
+from .http import HttpFetcher
 
 log = logging.getLogger(__name__)
+
 
 class FetcherRouter(BaseFetcher):
     """Chooses a fetcher per request and escalates to the browser when HTTP is not enough.
 
-    Escalation happens only for GET requests whose response looks like a
-    bot-challenge (403/503) or an empty JavaScript shell. 429 is not escalated:
+    Escalation happens only for GET requests whose response is an HTML page that
+    looks like a bot-challenge (403/503) or an empty JavaScript shell. API errors
+    are not escalated: a browser would wrap the JSON in HTML. 429 is not escalated:
     the polite answer is to slow down (AutoThrottle and Retry do). If the
     browser fails, the HTTP response is kept.
     """
@@ -34,7 +36,9 @@ class FetcherRouter(BaseFetcher):
 
     @staticmethod
     def looks_empty(resp: Response) -> bool:
-        """Heuristic for 'blocked or needs JavaScript'."""
+        """Heuristic for 'blocked or needs JavaScript' (HTML pages only)."""
+        if resp.mime_type not in ("", "text/html", "application/xhtml+xml"):
+            return False
         if resp.status in (403, 503):
             return True
         text = resp.text.lower()

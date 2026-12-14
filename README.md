@@ -172,7 +172,7 @@ responses into `data`, and follows every link.
 | Class      | What it is |
 | ---------- | ---------- |
 | `Request`  | URL, `callback`, `method`, `headers`, `body`, `meta` (data passed between callbacks), `priority`, `depth`, `dont_filter`, and `fetcher` (`"http"` or `"browser"`). `Request.post_json(url, payload)` builds a JSON POST for GraphQL and other APIs. |
-| `Response` | `url` (after redirects), `status`, `headers`, `body`, the original `request` and `elapsed`. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
+| `Response` | `url` (after redirects), `status`, `headers`, `body`, the original `request` and `elapsed`. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
 | `Item`     | A `dict` that also allows `item.title` access. |
 
 Two requests are duplicates when their method, canonical URL (sorted query, lower-case host, no

@@ -15,21 +15,31 @@ from .parsing.document import parse_html
 SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 #: Sitemap indexes may nest; stop following them beyond this depth.
 MAX_SITEMAP_DEPTH = 3
+#: Sitemap downloads in flight at once; an index can list thousands of sitemaps.
+MAX_CONCURRENT_SITEMAPS = 4
+#: Sitemaps come from the site being mapped: never resolve entities (no XXE, no entity bombs).
+_XML_PARSER = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+
 
 def _site(host: str | None) -> str:
     """``www.example.com`` and ``example.com`` count as the same site."""
     host = (host or "").lower()
     return host.removeprefix("www.")
 
+
 def _texts(root: Any, query: str) -> list[str]:
     """Stripped text results of a sitemap XPath query."""
     return [str(t).strip() for t in root.xpath(query, namespaces=SITEMAP_NS)]
 
-async def _sitemap_urls(client: httpx.AsyncClient, sitemap_url: str, depth: int = 0) -> set[str]:
+
+async def _sitemap_urls(
+    client: httpx.AsyncClient, slots: asyncio.Semaphore, sitemap_url: str, depth: int = 0
+) -> set[str]:
     if depth > MAX_SITEMAP_DEPTH:
         return set()
     try:
-        r = await client.get(sitemap_url)
+        async with slots:
+            r = await client.get(sitemap_url)
     except httpx.HTTPError:
         return set()
     if r.status_code != 200:
@@ -41,17 +51,18 @@ async def _sitemap_urls(client: httpx.AsyncClient, sitemap_url: str, depth: int 
         except (OSError, EOFError):
             return set()
     try:
-        root = etree.fromstring(content, parser=etree.XMLParser(recover=True))
+        root = etree.fromstring(content, parser=_XML_PARSER)
     except etree.XMLSyntaxError:
         return set()
     if root is None:
         return set()
     children = _texts(root, "//sm:sitemap/sm:loc/text()")
     urls: set[str] = set()
-    for found in await asyncio.gather(*(_sitemap_urls(client, c, depth + 1) for c in children)):
+    for found in await asyncio.gather(*(_sitemap_urls(client, slots, c, depth + 1) for c in children)):
         urls |= found
     urls |= set(_texts(root, "//sm:url/sm:loc/text()"))
     return urls
+
 
 async def map_site(
     url: str, include: list[str] | None = None, exclude: list[str] | None = None, limit: int = 5000
@@ -73,13 +84,14 @@ async def map_site(
         except httpx.HTTPError:
             pass
         urls: set[str] = set()
-        for found in await asyncio.gather(*(_sitemap_urls(client, sm) for sm in sitemaps)):
+        slots = asyncio.Semaphore(MAX_CONCURRENT_SITEMAPS)
+        for found in await asyncio.gather(*(_sitemap_urls(client, slots, sm) for sm in sitemaps)):
             urls |= found
         try:
             page = await client.get(url)
             tree = parse_html(page.text)
             urls |= {urljoin(str(page.url), h.strip()).split("#")[0] for h in tree.xpath("//a/@href")}
-        except (httpx.HTTPError, etree.ParserError):
+        except httpx.HTTPError:
             pass
     urls = {
         u

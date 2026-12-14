@@ -229,7 +229,8 @@ def from_anilist(m: dict[str, Any]) -> MediaRecord:
     title = _get(m, "title", default={})
     # AniList lists producers next to animation studios; keep the studios when it says which is which.
     studios = [
-        n.get("name") for n in _get(m, "studios", "nodes", default=[])
+        n.get("name")
+        for n in _get(m, "studios", "nodes", default=[])
         if isinstance(n, dict) and n.get("isAnimationStudio", True)
     ]
     authors = [

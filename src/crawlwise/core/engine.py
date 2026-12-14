@@ -22,6 +22,7 @@ from .spider import Spider
 
 log = logging.getLogger(__name__)
 
+
 class Engine:
     """Runs one spider to completion.
 
@@ -201,8 +202,8 @@ class Engine:
             return
         if inspect.iscoroutine(result):
             result = await result
-        # A single record or request; iterating a dict would yield its keys.
-        if isinstance(result, (dict, Request)):
+        # A single value; iterating a dict would yield its keys, a string its characters.
+        if isinstance(result, (dict, Request, str, bytes)):
             yield result
         elif result is not None:
             for x in result:
@@ -213,6 +214,16 @@ class Engine:
         if isinstance(output, Request):
             if self._enqueue(output):
                 self.stats["scheduled"] += 1
+            return
+        if isinstance(output, (list, tuple)):  # an async generator may yield a list too
+            for x in output:
+                if x is not None:
+                    await self._handle_output(x)
+            return
+        if not isinstance(output, dict):
+            # Skip it rather than fail: the rest of the page's output is still good.
+            self.stats["invalid_output"] += 1
+            log.warning("Ignoring callback output of type %s: %.80r", type(output).__name__, output)
             return
         item = output if isinstance(output, Item) else Item(output)
         for p in self.pipelines:

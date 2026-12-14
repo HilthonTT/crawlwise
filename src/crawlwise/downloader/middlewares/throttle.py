@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
-from ...core.models import Request, Response
+from ...core.models import Request, Response, get_header
 from .base import BaseMiddleware
 
 
 def retry_after_seconds(headers: dict[str, str]) -> float | None:
     """Parse a ``Retry-After`` header given as seconds or as an HTTP date."""
-    value = next((v for k, v in headers.items() if k.lower() == "retry-after"), None)
+    value = get_header(headers, "retry-after")
     if not value:
         return None
     try:
@@ -75,8 +75,10 @@ class AutoThrottleMiddleware(BaseMiddleware):
             # Check again after each sleep: a Retry-After may have pushed the slot back meanwhile.
             while (wait := self._next_time.get(site, 0.0) - loop.time()) > 0:
                 await asyncio.sleep(wait)
-            # +/-20% jitter avoids a perfectly regular rhythm.
-            self._next_time[site] = loop.time() + self.delay_for(request.url) * random.uniform(0.8, 1.2)
+            # +/-20% jitter avoids a perfectly regular rhythm, but never undercuts a
+            # published rate limit from site_delays.
+            jittered = self.delay_for(request.url) * random.uniform(0.8, 1.2)
+            self._next_time[site] = loop.time() + max(jittered, self.site_delays.get(site, 0.0))
 
     async def process_response(self, request: Request, response: Response) -> Response:
         site, delay = _site(request.url), self.delay_for(request.url)

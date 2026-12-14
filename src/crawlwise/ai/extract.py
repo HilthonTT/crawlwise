@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..exceptions import ExtractionError
 from ..parsing.markdown import to_markdown
 
 if TYPE_CHECKING:
     from anthropic import AsyncAnthropic
-    
+
     from ..core.models import Response
-    
+
 DEFAULT_MODEL = "claude-opus-5-5"
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
 #: Roughly 4 characters per token: ~100k tokens per chunk.
 MAX_CHARS_PER_CHUNK = 400_000
 #: Opt-in server-side refusal fallbacks; remove both to disable.
@@ -23,6 +24,7 @@ SYSTEM_PROMPT = (
     "in the page. Use null (or an empty list) when a value is absent."
 )
 
+
 def strictify(schema: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``schema`` that meets structured-output rules.
 
@@ -31,7 +33,7 @@ def strictify(schema: dict[str, Any]) -> dict[str, Any]:
     ``anyOf: [{...}, {"type": "null"}]``). The input is not modified.
     """
     s = copy.deepcopy(schema)
-    
+
     def walk(node: Any) -> None:
         if not isinstance(node, dict):
             return
@@ -47,9 +49,10 @@ def strictify(schema: dict[str, Any]) -> dict[str, Any]:
         for key in ("$defs", "definitions"):
             for child in node.get(key, {}).values():
                 walk(child)
-                
+
     walk(s)
     return s
+
 
 def chunk(text: str, size: int = MAX_CHARS_PER_CHUNK) -> list[str]:
     """Split text on paragraph boundaries into chunks of at most ``size`` characters.
@@ -58,18 +61,19 @@ def chunk(text: str, size: int = MAX_CHARS_PER_CHUNK) -> list[str]:
     """
     if len(text) <= size:
         return [text]
-    piece = size - 2 # room for the "\n\n" separator
+    piece = size - 2  # room for the "\n\n" separator
     paras = [p[i : i + piece] for p in text.split("\n\n") for i in range(0, max(len(p), 1), piece)]
     chunks, current = [], ""
     for para in paras:
         if current and len(current) + len(para) + 2 > size:
             chunks.append(current)
             current = ""
-            
+
         current += para + "\n\n"
     if current:
         chunks.append(current)
     return chunks
+
 
 class AIExtractor:
     """Extract records matching a JSON Schema from HTML pages.
@@ -79,9 +83,12 @@ class AIExtractor:
         model: Claude model id.
         effort: ``"low"`` | ``"medium"`` | ``"high"`` | ... trades thoroughness for cost.
     """
-    
+
     def __init__(
-        self, client: AsyncAnthropic | None = None, model: str = DEFAULT_MODEL, effort: str = "medium",
+        self,
+        client: AsyncAnthropic | None = None,
+        model: str = DEFAULT_MODEL,
+        effort: Effort = "medium",
     ) -> None:
         if client is None:
             try:
@@ -92,9 +99,9 @@ class AIExtractor:
         self.client = client
         self.model = model
         self.effort = effort
-        
+
     async def _extract_chunk(
-        self, markdown: str, schema: dict[str, Any], prompt: str, url: str    
+        self, markdown: str, schema: dict[str, Any], prompt: str, url: str
     ) -> dict[str, Any]:
         response = await self.client.beta.messages.create(
             model=self.model,
@@ -124,7 +131,7 @@ class AIExtractor:
         except json.JSONDecodeError as exc:
             raise ExtractionError(f"Invalid JSON in reply for {url}: {exc}") from exc
         return result
-    
+
     async def extract(
         self, html: str, schema: dict[str, Any], prompt: str = "Extract the data.", url: str = ""
     ) -> list[dict[str, Any]]:

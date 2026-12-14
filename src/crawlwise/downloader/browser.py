@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 from ..core.models import Request, Response
-from ..downloader.base import BaseFetcher
+from .base import BaseFetcher
 
 
 class BrowserFetcher(BaseFetcher):
@@ -61,9 +61,7 @@ class BrowserFetcher(BaseFetcher):
 
     async def fetch(self, request: Request) -> Response:
         if request.method.upper() != "GET":
-            raise ValueError(
-                f"BrowserFetcher only supports GET, got {request.method} for {request.url}"
-            )
+            raise ValueError(f"BrowserFetcher only supports GET, got {request.method} for {request.url}")
         await self._ensure_started()
         start = time.perf_counter()
         page = await self._context.new_page()

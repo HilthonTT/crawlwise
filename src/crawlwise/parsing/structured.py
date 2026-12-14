@@ -18,18 +18,22 @@ def _flatten(data: Any) -> list[dict[str, Any]]:
         return _flatten(data["@graph"])
     return [data]
 
+
 def json_ld(root: HtmlElement) -> list[dict[str, Any]]:
     """All JSON-LD objects on the page; malformed blocks are skipped."""
     objects: list[dict[str, Any]] = []
-    for script in root.xpath('//script[@type="application/ld+json"]'):
+    # contains(): some sites add parameters, e.g. "application/ld+json; charset=utf-8".
+    for script in root.xpath('//script[contains(@type, "ld+json")]'):
         text = (script.text or "").strip()
         if not text:
             continue
         try:
-            objects += _flatten(json.loads(text))
+            # strict=False: raw newlines inside strings are common in hand-written JSON-LD.
+            objects += _flatten(json.loads(text, strict=False))
         except ValueError:
             continue
     return objects
+
 
 def meta_tags(root: HtmlElement) -> dict[str, str]:
     """``<meta>`` values keyed by lower-cased ``property``/``name`` (first occurrence wins)."""

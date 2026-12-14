@@ -6,12 +6,13 @@ from urllib.parse import urlsplit
 
 from .models import Request
 
+
 class DupeFilter:
     """Remembers request fingerprints so a page is never scheduled twice."""
-    
+
     def __init__(self) -> None:
         self.seen: set[str] = set()
-        
+
     def allow(self, request: Request) -> bool:
         """Return ``True`` (and remember it) if the request is new."""
         if request.dont_filter:
@@ -21,7 +22,8 @@ class DupeFilter:
             return False
         self.seen.add(fp)
         return True
-    
+
+
 class Scheduler:
     """Priority queue with depth, domain and page-budget limits.
 
@@ -29,7 +31,7 @@ class Scheduler:
     Retries (``meta["retry_times"] > 0``) do not count against ``max_pages``:
     they are new attempts at a page already counted.
     """
-    
+
     def __init__(
         self, max_depth: int = 3, allowed_domains: list[str] | None = None, max_pages: int | None = None
     ) -> None:
@@ -43,13 +45,13 @@ class Scheduler:
         )
         self.max_pages = max_pages
         self.scheduled = 0
-        
+
     def _domain_ok(self, url: str) -> bool:
         if not self.allowed_domains:
             return True
         host = (urlsplit(url).hostname or "").rstrip(".")
         return any(host == d or host.endswith("." + d) for d in self.allowed_domains)
-    
+
     def enqueue(self, request: Request) -> bool:
         """Queue a request; return ``False`` if a limit or the duplicate filter rejects it."""
         is_retry = (request.meta.get("retry_times") or 0) > 0
@@ -68,6 +70,6 @@ class Scheduler:
     def next_request(self) -> Request | None:
         """Pop the next request, or ``None`` if the queue is empty."""
         return heapq.heappop(self._heap)[-1] if self._heap else None
-    
+
     def __len__(self) -> int:
         return len(self._heap)

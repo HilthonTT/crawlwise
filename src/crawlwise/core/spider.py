@@ -47,8 +47,7 @@ class Spider:
         with this callback; the scheduler drops those that break ``max_depth``,
         ``allowed_domains`` or ``max_pages``, and duplicates. Override for real scraping.
         """
-        ctype = next((v for k, v in response.headers.items() if k.lower() == "content-type"), "")
-        mime = ctype.split(";", 1)[0].strip().lower()
+        mime = response.mime_type
         item = Item(url=response.url, status=response.status)
 
         if mime == "application/json" or mime.endswith("+json"):

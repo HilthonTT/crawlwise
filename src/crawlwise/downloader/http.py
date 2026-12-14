@@ -5,7 +5,7 @@ import time
 import httpx
 
 from ..core.models import Request, Response
-from ..downloader.base import BaseFetcher
+from .base import BaseFetcher
 
 
 class HttpFetcher(BaseFetcher):

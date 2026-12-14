@@ -11,17 +11,18 @@ from .extract import DEFAULT_MODEL, FALLBACK_BETA
 
 if TYPE_CHECKING:
     from anthropic import AsyncAnthropic
-    
+    from anthropic.types.beta import BetaContentBlockParam, BetaMessageParam, BetaToolParam
+
 log = logging.getLogger(__name__)
 
-#: Runs in the page: tags each visible interactive element with data-aiscrape-idx.
+#: Runs in the page: tags each visible interactive element with data-crawlwise-idx.
 #: Old numbers are wiped first, or a now-hidden element could share a number with
 #: a new one and the click locator would match two elements.
 INDEX_ELEMENTS_JS = r"""
 () => {
   const sel = 'a[href], button, input, select, textarea, [role=button], [role=link], [onclick]';
-  for (const old of document.querySelectorAll('[data-aiscrape-idx]')) {
-    old.removeAttribute('data-aiscrape-idx');
+  for (const old of document.querySelectorAll('[data-crawlwise-idx]')) {
+    old.removeAttribute('data-crawlwise-idx');
   }
   const out = [];
   let i = 0;
@@ -30,7 +31,7 @@ INDEX_ELEMENTS_JS = r"""
     const style = getComputedStyle(el);
     const hidden = style.visibility === 'hidden' || style.display === 'none';
     if (r.width === 0 || r.height === 0 || hidden) continue;
-    el.setAttribute('data-aiscrape-idx', String(i));
+    el.setAttribute('data-crawlwise-idx', String(i));
     const label = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') ||
                    el.title || el.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     out.push({i, tag: el.tagName.toLowerCase(), type: el.type || '', label,
@@ -42,7 +43,7 @@ INDEX_ELEMENTS_JS = r"""
 """
 
 
-def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
+def _tool(name: str, description: str, properties: dict[str, Any]) -> BetaToolParam:
     return {
         "name": name,
         "description": description,
@@ -54,8 +55,9 @@ def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, 
             "properties": properties,
         },
     }
-    
-TOOLS: list[dict[str, Any]] = [
+
+
+TOOLS: list[BetaToolParam] = [
     _tool(
         "navigate",
         "Open a URL in the current tab.",
@@ -117,7 +119,9 @@ class BrowserAgent:
             try:
                 from anthropic import AsyncAnthropic
             except ImportError as exc:
-                raise ImportError('BrowserAgent needs the Anthropic SDK: pip install "crawlwise[ai]"') from exc
+                raise ImportError(
+                    'BrowserAgent needs the Anthropic SDK: pip install "crawlwise[ai]"'
+                ) from exc
             client = AsyncAnthropic()
         self.client = client
         self.model = model
@@ -126,7 +130,7 @@ class BrowserAgent:
         self.use_vision = use_vision
         self.page: Any = None
 
-    async def observe(self) -> list[dict[str, Any]]:
+    async def observe(self) -> list[BetaContentBlockParam]:
         """Content blocks describing the current page state."""
         # A click or Enter can start a navigation after its wait already returned, and a
         # new tab starts out loading: wait for the page, and retry once if it navigated
@@ -147,7 +151,7 @@ class BrowserAgent:
             f"URL: {self.page.url}\nTitle: {await self.page.title()}\n\n"
             "Interactive elements:\n" + "\n".join(lines) + f"\n\nPage preview:\n{preview}"
         )
-        blocks: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        blocks: list[BetaContentBlockParam] = [{"type": "text", "text": text}]
         if self.use_vision:
             png = await self.page.screenshot(type="png")
             blocks.append(
@@ -166,7 +170,7 @@ class BrowserAgent:
         """Run one tool call and return a short text result for the model."""
 
         def nth(i: int) -> Any:
-            return self.page.locator(f"[data-aiscrape-idx='{i}']")
+            return self.page.locator(f"[data-crawlwise-idx='{i}']")
 
         if name == "navigate":
             # Web pages only: never file:// (the local disk), chrome:// and the like.
@@ -216,9 +220,8 @@ class BrowserAgent:
                 await browser.close()
 
     async def _loop(self, task: str) -> dict[str, Any]:
-        messages: list[dict[str, Any]] = [
-            {"role": "user", "content": [{"type": "text", "text": f"Task: {task}"}] + await self.observe()}
-        ]
+        intro: list[BetaContentBlockParam] = [{"type": "text", "text": f"Task: {task}"}]
+        messages: list[BetaMessageParam] = [{"role": "user", "content": intro + await self.observe()}]
         for step in range(1, self.max_steps + 1):
             response = await self.client.beta.messages.create(
                 model=self.model,
@@ -239,7 +242,7 @@ class BrowserAgent:
                 text = "".join(b.text for b in response.content if b.type == "text")
                 return {"answer": text, "success": True, "steps": step}
             # All results of one turn go back in ONE user message.
-            results: list[dict[str, Any]] = []
+            results: list[BetaContentBlockParam] = []
             for call in calls:
                 log.info("step %d: %s %s", step, call.name, json.dumps(call.input))
                 if call.name == "done":

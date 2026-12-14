@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -16,20 +15,22 @@ from .document import parse_html
 #: Minimum similarity (0..1) for an adaptive match to be accepted.
 ADAPTIVE_THRESHOLD = 0.55
 
+
 class AdaptiveStore:
     """Element fingerprints in a JSON file, keyed by domain and selector identifier.
 
     Writes are skipped when nothing changed and are atomic (temp file + rename),
     so a crash cannot leave a corrupt store; a corrupt or missing file loads as empty.
     """
-    
+
     def __init__(self, path: str | Path = ".crawlwise_adaptive.json") -> None:
         self.path = Path(path)
         try:
-            self.data: dict[str, dict[str, dict[str, Any]]] = json.loads(self.path.read_text("utf-8"))
+            data = json.loads(self.path.read_text("utf-8"))
         except (FileNotFoundError, ValueError):
-            self.data = {}
-            
+            data = None
+        self.data: dict[str, dict[str, dict[str, Any]]] = data if isinstance(data, dict) else {}
+
     def save(self, domain: str, identifier: str, fingerprint: dict[str, Any]) -> None:
         bucket = self.data.setdefault(domain, {})
         if bucket.get(identifier) == fingerprint:
@@ -38,10 +39,11 @@ class AdaptiveStore:
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(self.data, indent=2), "utf-8")
         os.replace(tmp, self.path)
-        
+
     def load(self, domain: str, identifier: str) -> dict[str, Any] | None:
         return self.data.get(domain, {}).get(identifier)
-    
+
+
 def fingerprint(el: HtmlElement) -> dict[str, Any]:
     """Describe an element with features that tend to survive redesigns."""
     parent = el.getparent()
@@ -51,11 +53,14 @@ def fingerprint(el: HtmlElement) -> dict[str, Any]:
         "text": (el.text_content() or "").strip()[:200],
         "path": [a.tag for a in reversed(list(el.iterancestors()))],
         "parent_tag": parent.tag if parent is not None else "",
-        "siblings": [s.tag for s in parent] if parent is not None else [],
+        # A comment's tag is a function: it is not an element, and not JSON either.
+        "siblings": [s.tag for s in parent if isinstance(s.tag, str)] if parent is not None else [],
     }
-    
+
+
 def _ratio(a: object, b: object) -> float:
     return SequenceMatcher(None, str(a), str(b)).ratio()
+
 
 def similarity(fp: dict[str, Any], el: HtmlElement, ignore_text: bool = False) -> float:
     """Score 0..1 of how much ``el`` resembles fingerprint ``fp``.
@@ -74,6 +79,7 @@ def similarity(fp: dict[str, Any], el: HtmlElement, ignore_text: bool = False) -
     score += 1.0 * _ratio(fp["siblings"], cand["siblings"])
     return score / (7.0 if ignore_text else 10.0)
 
+
 class Selector:
     """A wrapper around one lxml element with CSS/XPath queries and helpers.
 
@@ -81,13 +87,13 @@ class Selector:
     ``auto_save``/``adaptive`` use; assign your own :class:`AdaptiveStore` to
     choose its location.
     """
-    
+
     store: AdaptiveStore | None = None
 
     def __init__(self, text: str | None = None, *, root: HtmlElement | None = None, url: str = "") -> None:
         self.root: HtmlElement = root if root is not None else parse_html(text)
         self.url = url
-        
+
     def css(
         self, query: str, *, identifier: str | None = None, auto_save: bool = False, adaptive: bool = False
     ) -> SelectorList:
@@ -100,7 +106,7 @@ class Selector:
         """Run an XPath query; only element results are kept."""
         found = [r for r in self.root.xpath(query) if isinstance(r, HtmlElement)]
         return self._finish(found, identifier or query, auto_save, adaptive)
-    
+
     def _finish(self, found: list[HtmlElement], key: str, auto_save: bool, adaptive: bool) -> SelectorList:
         if (auto_save or adaptive) and Selector.store is None:
             Selector.store = AdaptiveStore()
@@ -119,26 +125,26 @@ class Selector:
                 if best is not None and score > ADAPTIVE_THRESHOLD:
                     found = [best]
         return SelectorList(Selector(root=e, url=self.url) for e in found)
-    
+
     @property
     def text(self) -> str:
         """All text inside the element, whitespace collapsed."""
         return " ".join(self.root.text_content().split())
-    
+
     @property
     def attrib(self) -> dict[str, str]:
         return dict(self.root.attrib)
-    
+
     @property
     def html(self) -> str:
         """Outer HTML of the element."""
         return lxml_html.tostring(self.root, encoding="unicode")
-    
+
     def links(self) -> list[str]:
         """Absolute http(s) links under this element (mailto:, javascript: etc. dropped)."""
         urls = (urljoin(self.url, a.get("href").strip()) for a in self.root.iter("a") if a.get("href"))
         return [u for u in urls if urlsplit(u).scheme in ("http", "https")]
-    
+
     def find_similar(self, threshold: float = 0.6) -> SelectorList:
         """Other elements on the page shaped like this one (e.g. the other product cards)."""
         fp = fingerprint(self.root)
@@ -152,7 +158,8 @@ class Selector:
 
     def __repr__(self) -> str:
         return f"<Selector {self.root.tag} {self.text[:40]!r}>"
-        
+
+
 class SelectorList(list[Selector]):
     """A list of selectors with Scrapy-style chainable helpers."""
 
@@ -173,6 +180,3 @@ class SelectorList(list[Selector]):
     def attr(self, name: str, default: str | None = None) -> str | None:
         """Attribute of the first element, or ``default``."""
         return self[0].attrib.get(name, default) if self else default
-
-    def __iter__(self) -> Iterator[Selector]:
-        return super().__iter__()

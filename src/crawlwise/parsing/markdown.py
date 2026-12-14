@@ -19,6 +19,7 @@ BOILERPLATE_HINTS = ("cookie", "banner", "newsletter", "sidebar", "advert", "pop
 
 _MAIN_QUERIES = ("main", "article", "[role=main]", "#content", ".content")
 
+
 def main_content(root: HtmlElement) -> HtmlElement:
     """The element that most likely holds the page's real content."""
     for query in _MAIN_QUERIES:
@@ -27,6 +28,7 @@ def main_content(root: HtmlElement) -> HtmlElement:
             return hits[0]
     body = root.find(".//body")
     return body if body is not None else root
+
 
 def clean(root: HtmlElement, only_main: bool = True) -> None:
     """Remove comments, scripts and (with ``only_main``) boilerplate, in place."""
@@ -49,7 +51,8 @@ def clean(root: HtmlElement, only_main: bool = True) -> None:
         # drop_tree keeps the tail text; never drop the content root itself.
         if drop and el is not root and el.getparent() is not None:
             el.drop_tree()
-            
+
+
 def to_markdown(html: str, base_url: str = "", only_main: bool = True) -> str:
     """Convert HTML to Markdown. ``base_url`` makes relative links and images absolute."""
     root = parse_html(html)
@@ -57,6 +60,7 @@ def to_markdown(html: str, base_url: str = "", only_main: bool = True) -> str:
     clean(content, only_main=only_main)
     md = re.sub(r"\n{3,}", "\n\n", _tidy(_render(content, base_url))).strip()
     return md + "\n"
+
 
 _LIST_ITEM = re.compile(r"^ *(?:-|\d+\.) ")
 
@@ -76,6 +80,7 @@ def _tidy(md: str) -> str:
         out.append(line)
     return "\n".join(out)
 
+
 def _inner(el: HtmlElement, base: str, list_depth: int) -> str:
     parts = [el.text or ""]
     for child in el:
@@ -83,6 +88,7 @@ def _inner(el: HtmlElement, base: str, list_depth: int) -> str:
             parts.append(_render(child, base, list_depth))
         parts.append(child.tail or "")
     return "".join(parts)
+
 
 def _render_list(el: HtmlElement, tag: str, base: str, list_depth: int) -> str:
     try:
@@ -106,8 +112,13 @@ def _render_list(el: HtmlElement, tag: str, base: str, list_depth: int) -> str:
 
 
 def _render_table(el: HtmlElement) -> str:
+    # A "|" inside a cell would end the cell early.
     rows = [
-        [" ".join(c.text_content().split()) for c in tr if getattr(c, "tag", "") in ("td", "th")]
+        [
+            " ".join(c.text_content().split()).replace("|", "\\|")
+            for c in tr
+            if getattr(c, "tag", "") in ("td", "th")
+        ]
         for tr in el.iter("tr")
     ]
     rows = [r for r in rows if r]
@@ -119,6 +130,11 @@ def _render_table(el: HtmlElement) -> str:
     out += ["| " + " | ".join(r) + " |" for r in rows[1:]]
     return "\n\n" + "\n".join(out) + "\n\n"
 
+
+def _wrap(marker: str, text: str) -> str:
+    return f"{marker}{text}{marker}" if text.strip() else text
+
+
 def _render(el: HtmlElement, base: str, list_depth: int = 0) -> str:
     tag = el.tag.lower() if isinstance(el.tag, str) else ""
     if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
@@ -127,12 +143,13 @@ def _render(el: HtmlElement, base: str, list_depth: int = 0) -> str:
         return f"\n\n{_inner(el, base, list_depth).strip()}\n\n"
     if tag == "br":
         return "  \n"
+    # Empty ones (icon fonts use <i class="fa-...">) must not leave "**" or "``" behind.
     if tag in {"strong", "b"}:
-        return f"**{_inner(el, base, list_depth).strip()}**"
+        return _wrap("**", _inner(el, base, list_depth).strip())
     if tag in {"em", "i"}:
-        return f"*{_inner(el, base, list_depth).strip()}*"
+        return _wrap("*", _inner(el, base, list_depth).strip())
     if tag == "code":
-        return f"`{_inner(el, base, list_depth)}`"
+        return _wrap("`", _inner(el, base, list_depth))
     if tag == "pre":
         return f"\n\n```\n{el.text_content().rstrip()}\n```\n\n"
     if tag == "a":

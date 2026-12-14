@@ -14,17 +14,17 @@ class JsonLinesPipeline(Pipeline):
     def __init__(self, path: str | Path = "output.jsonl") -> None:
         self.path = Path(path)
         self._fh: IO[str] | None = None
-        
+
     async def open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.path.open("w", encoding="utf-8", buffering=1)
-        
+
     async def process_item(self, item: Item) -> Item:
         if self._fh is None:
             raise RuntimeError("JsonLinesPipeline.open() was not called")
         self._fh.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
         return item
-    
+
     async def close(self) -> None:
         if self._fh:
             self._fh.close()

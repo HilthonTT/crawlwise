@@ -64,7 +64,8 @@ class RobotsTxtMiddleware(BaseMiddleware):
         """
         rules: dict[str, list[tuple[str, str]]] = {}
         other: list[str] = []
-        signals: dict[str, str] = {}
+        # Signals per group kind: a group naming this agent overrides the "*" groups.
+        signals: dict[bool, dict[str, str]] = {True: {}, False: {}}
         current: list[str] = []
         in_rules = False
         # Match the robotparser: "MyBot/1.0" is the product token "mybot".
@@ -81,11 +82,13 @@ class RobotsTxtMiddleware(BaseMiddleware):
                     current, in_rules = [], False
                 current.append(value.lower())
             elif key == "content-signal":
-                if token in current or "*" in current:
+                # Same agent matching as the robotparser: the product token appears in the line.
+                own = any(a not in ("", "*") and a in token for a in current)
+                if own or "*" in current:
                     for part in value.split(","):
                         if "=" in part:
                             k, v = (s.strip().lower() for s in part.split("=", 1))
-                            signals[k] = v
+                            signals[own][k] = v
             elif key in ("allow", "disallow", "crawl-delay", "request-rate") and current:
                 in_rules = True
                 for a in current:
@@ -102,7 +105,7 @@ class RobotsTxtMiddleware(BaseMiddleware):
         out = list(other)
         for a, group in rules.items():
             out += [f"user-agent: {a}", *(f"{k}: {v}" for k, v in sorted(group, key=order)), ""]
-        return out, signals
+        return out, signals[True] or signals[False]
 
     def signals_for(self, url: str) -> dict[str, str]:
         """Content signals of the site of ``url`` (empty until its robots.txt was read)."""
