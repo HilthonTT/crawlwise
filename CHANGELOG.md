@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to otakrawl are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Kitsu: `KitsuSpider` and `from_kitsu`, with MyAnimeList and AniList IDs from Kitsu's mappings.
+  Kitsu's robots.txt disallows its API, so the spider needs `obey_robots=False` and `lookup`
+  leaves it out.
+- `AiringScheduleSpider`: episodes airing in a time window, from AniList.
+- `AniListUserListSpider`: a user's public anime or manga list.
+- `MangaDexChapterSpider`: a manga's chapters by language, with scanlation groups and links to
+  official readers.
+- CLI: `otakrawl anime airing`, `otakrawl anime list` and `otakrawl manga chapters`.
+- `ApiSpider` and `AniListApiSpider` base classes for new JSON API sources.
+- A test suite, CI on Linux, Windows and macOS, a weekly check of the live APIs, and releases
+  to PyPI from version tags.
+
+### Changed
+
+- The project is renamed from crawlwise to **otakrawl**: install `otakrawl`, import `otakrawl`,
+  run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
+  are stored in `.otakrawl_adaptive.json`.
+- New logo and banner.
+
+### Earlier work
+
+Before the rename, as crawlwise and installable from git only: the async engine, scheduler, HTTP
+and browser fetchers, downloader middlewares, item pipelines, adaptive selectors, Markdown
+conversion, the site mapper, Claude-powered extraction and browser agent, anime and manga
+sources (AniList, Jikan, MangaDex, websites) and the command line.

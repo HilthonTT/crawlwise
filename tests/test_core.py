@@ -1,0 +1,123 @@
+"""The engine and the site mapper."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import httpx
+import pytest
+
+from otakrawl import mapper
+from otakrawl.core import Item, Spider
+
+from .conftest import FakeFetcher, html_reply, run_spider
+
+
+class OutputSpider(Spider):
+    start_urls = ["https://site.example/"]
+
+    async def parse(self, response: Any) -> Any:
+        yield [{"a": 1}, Item(b=2)]  # a list yielded from an async generator
+        yield "oops"  # not an item: skipped, the rest still counts
+        yield 42
+        yield {"c": 3}
+
+
+class StringSpider(Spider):
+    start_urls = ["https://site.example/"]
+
+    def parse(self, response: Any) -> Any:
+        return "not an item"
+
+
+def _page(request: Any) -> Any:
+    return html_reply("<p>hi</p>")
+
+
+def test_engine_keeps_items_around_bad_outputs() -> None:
+    items, engine = run_spider(OutputSpider(), FakeFetcher(_page))
+    assert [dict(i) for i in items] == [{"a": 1}, {"b": 2}, {"c": 3}]
+    assert engine.stats["invalid_output"] == 2
+    assert engine.stats["errors"] == 0
+
+
+def test_a_returned_string_is_one_bad_output() -> None:
+    _, engine = run_spider(StringSpider(), FakeFetcher(_page))
+    assert engine.stats["invalid_output"] == 1
+
+
+def test_engine_follows_requests_to_max_depth() -> None:
+    class Chain(Spider):
+        start_urls = ["https://site.example/0"]
+
+        def parse(self, response: Any) -> Any:
+            n = int(response.url.rsplit("/", 1)[1])
+            yield {"n": n}
+            yield response.follow(f"/{n + 1}")
+
+    items, _ = run_spider(Chain(), FakeFetcher(_page), max_depth=2)
+    assert sorted(i["n"] for i in items) == [0, 1, 2]
+
+
+# --- mapper ----------------------------------------------------------------------------------
+
+XXE = b"""<?xml version="1.0"?>
+<!DOCTYPE x [<!ENTITY secret SYSTEM "file:///C:/Windows/win.ini">]>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://site.example/a&secret;</loc></url>
+  <url><loc>https://site.example/b</loc></url>
+</urlset>"""
+INDEX = (
+    b'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    + b"".join(f"<sitemap><loc>https://site.example/sm{i}.xml</loc></sitemap>".encode() for i in range(20))
+    + b"</sitemapindex>"
+)
+
+
+@pytest.fixture
+def site(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Serve a site with a nested sitemap through httpx.MockTransport; returns the peak load."""
+    load = {"now": 0, "peak": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/robots.txt":
+            return httpx.Response(200, text="Sitemap: https://site.example/index.xml\n")
+        if path == "/sitemap.xml":
+            return httpx.Response(200, content=XXE)
+        if path == "/index.xml":
+            return httpx.Response(200, content=INDEX)
+        if path.startswith("/sm"):
+            load["now"] += 1
+            load["peak"] = max(load["peak"], load["now"])
+            await asyncio.sleep(0.01)
+            load["now"] -= 1
+            n = path[3:-4]
+            urlset = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            return httpx.Response(
+                200, content=f"{urlset}<url><loc>https://site.example/p{n}</loc></url></urlset>".encode()
+            )
+        return httpx.Response(200, text="<a href='/c'>c</a>")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        mapper.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    return load
+
+
+def test_map_site_respects_limit(site: dict[str, int]) -> None:
+    assert len(asyncio.run(mapper.map_site("https://site.example/", limit=5))) == 5
+
+
+def test_map_site_reads_nested_sitemaps_with_a_cap(site: dict[str, int]) -> None:
+    urls = asyncio.run(mapper.map_site("https://site.example/"))
+    assert all(f"https://site.example/p{i}" in urls for i in range(20))
+    assert 0 < site["peak"] <= mapper.MAX_CONCURRENT_SITEMAPS
+
+
+def test_sitemap_entities_are_not_resolved(site: dict[str, int]) -> None:
+    urls = asyncio.run(mapper.map_site("https://site.example/"))
+    assert "https://site.example/b" in urls
+    assert not any("fonts" in u or "extensions" in u.lower() for u in urls)

@@ -3,6 +3,7 @@
 <p align="center">An async web-crawling framework for anime and manga sites, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.</p>
 
 <p align="center">
+  <a href="https://github.com/HilthonTT/otakrawl/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/HilthonTT/otakrawl/ci.yml?branch=main&style=flat-square&label=CI&color=ee4c9b"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-ee4c9b?style=flat-square&logo=python&logoColor=white">
   <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-a01f63?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ffb0d9?style=flat-square">
@@ -331,12 +332,15 @@ honest `user_agent` with a way to contact you.
 
 ```bash
 pip install -e ".[dev]"
-pytest -m "not network"   # tests marked "network" need internet access
+pytest -m "not network"   # tests marked "network" call the live APIs
 ruff check src tests
 mypy
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+CI runs these on Linux, Windows and macOS for Python 3.10 to 3.14, and builds the package. A
+weekly workflow runs the `network` tests against AniList, Jikan and MangaDex, and pushing a
+`v*` tag publishes a release to PyPI. See [CONTRIBUTING.md](CONTRIBUTING.md),
+[CHANGELOG.md](CHANGELOG.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 

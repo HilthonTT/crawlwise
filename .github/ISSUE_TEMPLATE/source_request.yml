@@ -1,0 +1,36 @@
+name: New anime or manga source
+description: Ask for a site or API that otakrawl should know.
+labels: [source]
+body:
+  - type: input
+    id: site
+    attributes:
+      label: Site or API
+      placeholder: "https://example-anime-db.org"
+    validations:
+      required: true
+  - type: dropdown
+    id: access
+    attributes:
+      label: How does it publish its data?
+      options:
+        - A documented public API
+        - JSON-LD or other structured data on title pages
+        - Only HTML pages
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: What it would add
+      description: Titles, schedules, chapters, lists, IDs that link to MyAnimeList or AniList, and so on.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Rules
+      options:
+        - label: I checked the site's terms and robots.txt, and they allow automated access to this data.
+          required: true

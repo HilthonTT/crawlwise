@@ -32,6 +32,11 @@ dependencies = [
     "cssselect>=1.2",
 ]
 
+[project.urls]
+Homepage = "https://github.com/HilthonTT/otakrawl"
+Issues = "https://github.com/HilthonTT/otakrawl/issues"
+Changelog = "https://github.com/HilthonTT/otakrawl/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 ai = ["anthropic>=2.20"]
 browser = ["playwright>=1.45"]
@@ -79,7 +84,7 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.10"
-files = ["src/otakrawl"]
+files = ["src/otakrawl", "tests"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 disallow_untyped_defs = true

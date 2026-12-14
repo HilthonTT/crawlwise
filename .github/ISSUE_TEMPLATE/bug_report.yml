@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in otakrawl does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The shortest code or `otakrawl` command that shows the problem.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or traceback
+      description: Run the CLI with `-v` for request logs. Remove anything private first.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: otakrawl version
+      placeholder: "otakrawl --version"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and OS
+      placeholder: "Python 3.13, Windows 11"
+    validations:
+      required: true
