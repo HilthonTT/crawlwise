@@ -30,6 +30,7 @@ All notable changes to otakrawl are listed here. The format follows
 - `Engine.stream()` yields items as they are produced; `Engine(keep_items=False)` stops collecting
   them, for crawls whose items a pipeline already writes out.
 - `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.
+- `map_site(user_agent=..., obey_robots=..., delay=...)`.
 
 ### Changed
 
@@ -39,6 +40,9 @@ All notable changes to otakrawl are listed here. The format follows
 - New logo and banner.
 - `RetryMiddleware` waits with exponential backoff between attempts (`backoff`, `max_backoff`).
 - Idle engine workers wait on a condition instead of polling every second.
+- `map_site` obeys robots.txt, identifies itself, paces its requests and stops once it has `limit`
+  URLs. With a large site the result is the first `limit` URLs found, not the alphabetically
+  first.
 - **robots.txt follows RFC 9309 on errors:** a `5xx`, a `429` or a network error now disallows
   the site (`meta["robots_unreachable"]`) and is retried after `unreachable_retry` seconds;
   before, it allowed everything. robots.txt is fetched over one shared client with the crawler's

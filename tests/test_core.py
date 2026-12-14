@@ -78,14 +78,16 @@ INDEX = (
 
 
 @pytest.fixture
-def site(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+def site(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Serve a site with a nested sitemap through httpx.MockTransport; returns the peak load."""
-    load = {"now": 0, "peak": 0}
+    load: dict[str, Any] = {"now": 0, "peak": 0, "robots": (200, ""), "agents": set()}
 
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        load["agents"].add(request.headers.get("user-agent"))
         if path == "/robots.txt":
-            return httpx.Response(200, text="Sitemap: https://site.example/index.xml\n")
+            status, rules = load["robots"]
+            return httpx.Response(status, text="Sitemap: https://site.example/index.xml\n" + rules)
         if path == "/sitemap.xml":
             return httpx.Response(200, content=XXE)
         if path == "/index.xml":
@@ -109,20 +111,39 @@ def site(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     return load
 
 
-def test_map_site_respects_limit(site: dict[str, int]) -> None:
-    assert len(asyncio.run(mapper.map_site("https://site.example/", limit=5))) == 5
+def test_map_site_respects_limit(site: dict[str, Any]) -> None:
+    assert len(asyncio.run(mapper.map_site("https://site.example/", limit=5, delay=0))) == 5
 
 
-def test_map_site_reads_nested_sitemaps_with_a_cap(site: dict[str, int]) -> None:
-    urls = asyncio.run(mapper.map_site("https://site.example/"))
+def test_map_site_reads_nested_sitemaps_with_a_cap(site: dict[str, Any]) -> None:
+    urls = asyncio.run(mapper.map_site("https://site.example/", delay=0))
     assert all(f"https://site.example/p{i}" in urls for i in range(20))
     assert 0 < site["peak"] <= mapper.MAX_CONCURRENT_SITEMAPS
 
 
-def test_sitemap_entities_are_not_resolved(site: dict[str, int]) -> None:
-    urls = asyncio.run(mapper.map_site("https://site.example/"))
+def test_sitemap_entities_are_not_resolved(site: dict[str, Any]) -> None:
+    urls = asyncio.run(mapper.map_site("https://site.example/", delay=0))
     assert "https://site.example/b" in urls
     assert not any("fonts" in u or "extensions" in u.lower() for u in urls)
+
+
+def test_map_site_obeys_robots_and_names_itself(site: dict[str, Any]) -> None:
+    site["robots"] = (200, "User-agent: *\nDisallow: /p1\n")
+    urls = asyncio.run(mapper.map_site("https://site.example/", delay=0))
+    assert "https://site.example/p2" in urls
+    assert not any(u.startswith("https://site.example/p1") for u in urls)  # p1 and p10..p19
+    assert site["agents"] == {mapper.DEFAULT_USER_AGENT}
+
+
+def test_map_site_maps_nothing_when_robots_is_unreachable(site: dict[str, Any]) -> None:
+    site["robots"] = (503, "")
+    assert asyncio.run(mapper.map_site("https://site.example/", delay=0)) == []
+
+
+def test_map_site_stops_fetching_once_full(site: dict[str, Any]) -> None:
+    asyncio.run(mapper.map_site("https://site.example/", limit=1, delay=0))
+    # /sitemap.xml alone gives 2 URLs; most of the 20 nested sitemaps are never fetched.
+    assert site["peak"] <= mapper.MAX_CONCURRENT_SITEMAPS
 
 
 def test_middlewares_are_closed_even_when_one_fails() -> None:
