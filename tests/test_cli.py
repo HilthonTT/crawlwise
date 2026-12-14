@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import otakrawl
-from otakrawl import cli
+import otakrawl.cli as cli
 from otakrawl.core import Engine, Request
 
 from .conftest import FakeFetcher, json_reply, offline

@@ -19,6 +19,7 @@ All notable changes to otakrawl are listed here. The format follows
 - `ApiSpider` and `AniListApiSpider` base classes for new JSON API sources.
 - A test suite, CI on Linux, Windows and macOS, a weekly check of the live APIs, and releases
   to PyPI from version tags.
+- Test coverage in CI.
 
 ### Changed
 
@@ -26,6 +27,7 @@ All notable changes to otakrawl are listed here. The format follows
   run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
   are stored in `.otakrawl_adaptive.json`.
 - New logo and banner.
+- Dev tools are pinned to a minor version; `scripts/` is linted and formatted in CI.
 
 ### Earlier work
 

@@ -56,8 +56,14 @@ class Glyphs:
             glyph.draw(TransformPen(bounds, (s, 0, 0, -s, x, y)))
             if bounds.bounds:
                 x0, y0, x1, y1 = bounds.bounds
-                out.append({"d": pen.getCommands(), "box": (x0, y0, x1, y1),
-                            "cx": (x0 + x1) / 2, "cy": (y0 + y1) / 2})
+                out.append(
+                    {
+                        "d": pen.getCommands(),
+                        "box": (x0, y0, x1, y1),
+                        "cx": (x0 + x1) / 2,
+                        "cy": (y0 + y1) / 2,
+                    }
+                )
             x += glyph.width * s + tracking
         return out
 
@@ -103,7 +109,9 @@ def web(cx: float, cy: float, r: float, spokes: int = 8, rings: int = 3, rot: fl
     return " ".join(d)
 
 
-def spider(cx: float, cy: float, s: float, body: str = DEPTH, eye: str = "#ffffff", blush: str | None = FILL) -> str:
+def spider(
+    cx: float, cy: float, s: float, body: str = DEPTH, eye: str = "#ffffff", blush: str | None = FILL
+) -> str:
     """A small round spider with eight bent legs, cat ears, two shiny eyes and (optionally) blush."""
     legs = []
     for side in (-1, 1):
@@ -159,52 +167,82 @@ def badge(cx: float, cy: float, r: float, sticker: bool = True) -> str:
 
 def star_sticker(cx: float, cy: float, r: float) -> str:
     p = star(cx, cy, r)
-    return "\n".join([
-        f'<path d="{p}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="30" stroke-linejoin="round" transform="translate(5 9)"/>',
-        f'<path d="{p}" fill="{STICKER}" stroke="{STICKER}" stroke-width="30" stroke-linejoin="round"/>',
-        f'<path d="{p}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="8" stroke-linejoin="round" transform="translate(0 5)"/>',
-        f'<path d="{p}" fill="{FILL}" stroke="{LINE}" stroke-width="8" stroke-linejoin="round"/>',
-    ])
+    return "\n".join(
+        [
+            f'<path d="{p}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="30" stroke-linejoin="round" transform="translate(5 9)"/>',
+            f'<path d="{p}" fill="{STICKER}" stroke="{STICKER}" stroke-width="30" stroke-linejoin="round"/>',
+            f'<path d="{p}" fill="{DEPTH}" stroke="{DEPTH}" stroke-width="8" stroke-linejoin="round" transform="translate(0 5)"/>',
+            f'<path d="{p}" fill="{FILL}" stroke="{LINE}" stroke-width="8" stroke-linejoin="round"/>',
+        ]
+    )
 
 
 # ---- bubble letters ------------------------------------------------------------------
 def tilt(g: dict, rot: float, dy: float) -> str:
-    return f'translate(0 {dy}) rotate({rot} {g["cx"]:.1f} {g["cy"]:.1f})'
+    return f"translate(0 {dy}) rotate({rot} {g['cx']:.1f} {g['cy']:.1f})"
 
 
-def bubble(glyphs: list[dict], jitter: list[tuple[float, float]], *, line: float, pad: float, depth: float,
-           sticker: bool = True, gloss: bool = True, fill: str = FILL, edge: str = LINE, deep: str = DEPTH) -> str:
+def bubble(
+    glyphs: list[dict],
+    jitter: list[tuple[float, float]],
+    *,
+    line: float,
+    pad: float,
+    depth: float,
+    sticker: bool = True,
+    gloss: bool = True,
+    fill: str = FILL,
+    edge: str = LINE,
+    deep: str = DEPTH,
+) -> str:
     """Sticker back (shadow + white edge) under every glyph first, then the glossy letters."""
+
     def each(fmt: str) -> str:
-        return "".join(f'<g transform="{tilt(g, r, dy)}">{fmt.format(d=g["d"])}</g>'
-                       for g, (r, dy) in zip(glyphs, jitter))
+        return "".join(
+            f'<g transform="{tilt(g, r, dy)}">{fmt.format(d=g["d"])}</g>'
+            for g, (r, dy) in zip(glyphs, jitter, strict=False)
+        )
 
     j = 'stroke-linejoin="round"'
     out = []
     if sticker:
-        out.append(each(f'<path d="{{d}}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="{line + pad + 8}" {j} '
-                        'transform="translate(7 12)"/>'))
-        out.append(each(f'<path d="{{d}}" fill="{STICKER}" stroke="{STICKER}" stroke-width="{line + pad}" {j}/>'))
-    out.append(each(f'<path d="{{d}}" fill="{deep}" stroke="{deep}" stroke-width="{line}" {j} '
-                    f'transform="translate(0 {depth})"/>'
-                    f'<path d="{{d}}" fill="{edge}" stroke="{edge}" stroke-width="{line}" {j}/>'
-                    f'<path d="{{d}}" fill="{fill}"/>'))
+        out.append(
+            each(
+                f'<path d="{{d}}" fill="{SHADOW}" stroke="{SHADOW}" stroke-width="{line + pad + 8}" {j} '
+                'transform="translate(7 12)"/>'
+            )
+        )
+        out.append(
+            each(f'<path d="{{d}}" fill="{STICKER}" stroke="{STICKER}" stroke-width="{line + pad}" {j}/>')
+        )
+    out.append(
+        each(
+            f'<path d="{{d}}" fill="{deep}" stroke="{deep}" stroke-width="{line}" {j} '
+            f'transform="translate(0 {depth})"/>'
+            f'<path d="{{d}}" fill="{edge}" stroke="{edge}" stroke-width="{line}" {j}/>'
+            f'<path d="{{d}}" fill="{fill}"/>'
+        )
+    )
     if gloss:
         shine = []
-        for g, (r, dy) in zip(glyphs, jitter):
+        for g, (r, dy) in zip(glyphs, jitter, strict=False):
             x0, y0, x1, y1 = g["box"]
             w, h = x1 - x0, y1 - y0
             x, y = x0 + w * 0.2, y0 + h * 0.16
-            shine.append(f'<g transform="{tilt(g, r, dy)}"><path d="M{x:.1f} {y + h * 0.12:.1f} l0 {-h * 0.08:.1f}" '
-                         f'stroke="{GLOSS}" stroke-width="{max(5, line * 0.4):.1f}" stroke-linecap="round" '
-                         'opacity="0.9"/></g>')
+            shine.append(
+                f'<g transform="{tilt(g, r, dy)}"><path d="M{x:.1f} {y + h * 0.12:.1f} l0 {-h * 0.08:.1f}" '
+                f'stroke="{GLOSS}" stroke-width="{max(5, line * 0.4):.1f}" stroke-linecap="round" '
+                'opacity="0.9"/></g>'
+            )
         out.append("".join(shine))
     return "\n".join(out)
 
 
 def svg(w: float, h: float, body: str) -> str:
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" '
-            f'width="{w:.0f}" height="{h:.0f}">\n{body}\n</svg>\n')
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" '
+        f'width="{w:.0f}" height="{h:.0f}">\n{body}\n</svg>\n'
+    )
 
 
 # ---- assets --------------------------------------------------------------------------
@@ -218,13 +256,15 @@ def wordmark(latin: Glyphs, kana: Glyphs) -> tuple[str, float, float]:
     kx, ky = (x0 + x1) / 2 - (k0 + k1) / 2 - 40, 330
     kanas = kana.run(KANA, 62, kx, ky)
     W = x1 + 190
-    body = "\n".join([
-        bubble(letters, jitter, line=15, pad=46, depth=10),
-        star_sticker(x0 + 30, 56, 22),
-        star_sticker(x1 - 20, 60, 16),
-        bubble(kanas, [(0, 0)] * len(kanas), line=10, pad=22, depth=5, gloss=False, fill=LINE, edge=LINE),
-        badge(x1 + 90, 250, 70),
-    ])
+    body = "\n".join(
+        [
+            bubble(letters, jitter, line=15, pad=46, depth=10),
+            star_sticker(x0 + 30, 56, 22),
+            star_sticker(x1 - 20, 60, 16),
+            bubble(kanas, [(0, 0)] * len(kanas), line=10, pad=22, depth=5, gloss=False, fill=LINE, edge=LINE),
+            badge(x1 + 90, 250, 70),
+        ]
+    )
     return body, W, 380
 
 
@@ -233,9 +273,11 @@ def mark(latin: Glyphs, flat: bool = False) -> str:
     c = latin.run("o", 520, 0, 0)[0]
     dx, dy = 230 - c["cx"], 220 - c["cy"]
     c = latin.run("o", 520, dx, dy)
-    body = (f'<g transform="rotate(-8 256 256)">'
-            f'{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat)}</g>\n'
-            f'{badge(380, 380, 92, sticker=not flat)}')
+    body = (
+        f'<g transform="rotate(-8 256 256)">'
+        f"{bubble(c, [(0, 0)], line=22, pad=0 if flat else 70, depth=14, sticker=not flat)}</g>\n"
+        f"{badge(380, 380, 92, sticker=not flat)}"
+    )
     if not flat:
         body += "\n" + star_sticker(420, 92, 26)
     return svg(512, 512, f'<g transform="translate(256 256) scale(0.9) translate(-256 -256)">{body}</g>')
@@ -250,31 +292,43 @@ def banner(word: str, ww: float, wh: float) -> str:
 
     def p_spider(x: float, y: float) -> str:
         # Solid silhouette: explicit strokes inside would ignore the pattern's stroke-opacity.
-        return (f'<path d="M{x} {y - 80} L{x} {y - 14}" stroke-width="7"/>'
-                f'<g opacity="0.09" stroke-opacity="1">'
-                f'{spider(x, y, 1.2, body="#ffffff", eye="#25172a", blush=None)}</g>')
+        return (
+            f'<path d="M{x} {y - 80} L{x} {y - 14}" stroke-width="7"/>'
+            f'<g opacity="0.09" stroke-opacity="1">'
+            f"{spider(x, y, 1.2, body='#ffffff', eye='#25172a', blush=None)}</g>"
+        )
 
     def p_speech(x: float, y: float) -> str:
         """A manga speech bubble shouting "!"."""
-        return (f'<g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">'
-                f'<path d="M{x - 18} {y + 34} L{x - 34} {y + 62} L{x + 4} {y + 38}"/>'
-                f'<ellipse cx="{x}" cy="{y}" rx="58" ry="42"/>'
-                f'<path d="M{x} {y - 22} V{y + 6} M{x} {y + 20} V{y + 21}"/></g>')
+        return (
+            f'<g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">'
+            f'<path d="M{x - 18} {y + 34} L{x - 34} {y + 62} L{x + 4} {y + 38}"/>'
+            f'<ellipse cx="{x}" cy="{y}" rx="58" ry="42"/>'
+            f'<path d="M{x} {y - 22} V{y + 6} M{x} {y + 20} V{y + 21}"/></g>'
+        )
 
     def p_sakura(x: float, y: float) -> str:
         """A five-petal cherry blossom, each petal notched at the tip."""
         petal = "M0 0 C-22 -18 -20 -44 -8 -52 L0 -44 L8 -52 C20 -44 22 -18 0 0 Z"
-        petals = "".join(f'<path d="{petal}" transform="translate({x} {y}) rotate({72 * i})"/>' for i in range(5))
-        return (f'<g fill="none" stroke-width="7" stroke-linejoin="round">{petals}'
-                f'<circle cx="{x}" cy="{y}" r="7"/></g>')
+        petals = "".join(
+            f'<path d="{petal}" transform="translate({x} {y}) rotate({72 * i})"/>' for i in range(5)
+        )
+        return (
+            f'<g fill="none" stroke-width="7" stroke-linejoin="round">{petals}'
+            f'<circle cx="{x}" cy="{y}" r="7"/></g>'
+        )
 
     def p_star(x: float, y: float) -> str:
-        return f'<path d="{star(x, y, 40, inner=0.48)}" fill="none" stroke-width="8" stroke-linejoin="round"/>'
+        return (
+            f'<path d="{star(x, y, 40, inner=0.48)}" fill="none" stroke-width="8" stroke-linejoin="round"/>'
+        )
 
     def p_sparkle(x: float, y: float) -> str:
         r = 38
-        return (f'<path d="M{x} {y - r} Q{x} {y} {x + r} {y} Q{x} {y} {x} {y + r} Q{x} {y} {x - r} {y} '
-                f'Q{x} {y} {x} {y - r} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>')
+        return (
+            f'<path d="M{x} {y - r} Q{x} {y} {x + r} {y} Q{x} {y} {x} {y + r} Q{x} {y} {x - r} {y} '
+            f'Q{x} {y} {x} {y - r} Z" fill="none" stroke-width="8" stroke-linejoin="round"/>'
+        )
 
     pattern = [p_web, p_speech, p_star, p_spider, p_sakura, p_sparkle]
     icons, k = [], 0
@@ -282,7 +336,9 @@ def banner(word: str, ww: float, wh: float) -> str:
         for col in range(9):
             x = col * 290 + (145 if row % 2 else 0)
             y = row * 230 + 90
-            icons.append(f'<g transform="rotate({(-14, 9, -6, 12)[k % 4]} {x} {y})">{pattern[k % 6](x, y)}</g>')
+            icons.append(
+                f'<g transform="rotate({(-14, 9, -6, 12)[k % 4]} {x} {y})">{pattern[k % 6](x, y)}</g>'
+            )
             k += 5
     scale = min(1.95, (BW - 360) / ww)
     tx, ty = (BW - ww * scale) / 2, (BH - wh * scale) / 2 + 10
@@ -311,8 +367,9 @@ def render_png(svg_path: Path, png_path: Path, scale: float, channel: str | None
         browser = p.chromium.launch(channel=channel) if channel else p.chromium.launch()
         page = browser.new_page(viewport={"width": int(w), "height": int(h)}, device_scale_factor=scale)
         page.set_content(f'<html><body style="margin:0;background:transparent">{text}</body></html>')
-        page.screenshot(path=str(png_path), omit_background=True,
-                        clip={"x": 0, "y": 0, "width": w, "height": h})
+        page.screenshot(
+            path=str(png_path), omit_background=True, clip={"x": 0, "y": 0, "width": w, "height": h}
+        )
         browser.close()
 
 

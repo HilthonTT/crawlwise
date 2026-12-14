@@ -142,22 +142,27 @@ class Selector:
 
     def links(self) -> list[str]:
         """Absolute http(s) links under this element (mailto:, javascript: etc. dropped)."""
-        urls = (urljoin(self.url, a.get("href").strip()) for a in self.root.iter("a") if a.get("href"))
+        hrefs = ((a.get("href") or "").strip() for a in self.root.iter("a"))
+        urls = (urljoin(self.url, h) for h in hrefs if h)
         return [u for u in urls if urlsplit(u).scheme in ("http", "https")]
 
     def find_similar(self, threshold: float = 0.6) -> SelectorList:
         """Other elements on the page shaped like this one (e.g. the other product cards)."""
         fp = fingerprint(self.root)
         page = self.root.getroottree().getroot()
+        tag = self.root.tag
+        if not isinstance(tag, str):  # a comment or processing instruction has no shape to match
+            return SelectorList()
         matches = [
             e
-            for e in page.iter(self.root.tag)
+            for e in page.iter(tag)
             if e is not self.root and similarity(fp, e, ignore_text=True) >= threshold
         ]
         return SelectorList(Selector(root=e, url=self.url) for e in matches)
 
     def __repr__(self) -> str:
-        return f"<Selector {self.root.tag} {self.text[:40]!r}>"
+        tag = self.root.tag if isinstance(self.root.tag, str) else "?"
+        return f"<Selector {tag} {self.text[:40]!r}>"
 
 
 class SelectorList(list[Selector]):
