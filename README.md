@@ -173,8 +173,11 @@ link on the page as an absolute URL.
 (tag, attributes, text, position among its parents). Later, pass `adaptive=True`: if the query
 no longer matches, otakrawl picks the element on the new page that is most similar to the
 fingerprint, if the similarity is at least 0.55. Fingerprints are keyed by domain and by the
-query, or by `identifier=` when you give one, and are saved in `.otakrawl_adaptive.json`. Assign your own
-`AdaptiveStore(path)` to `Selector.store` to save them elsewhere.
+query, or by `identifier=` when you give one, and are saved in `.otakrawl_adaptive.json`. Pass
+`store=AdaptiveStore(path)` to a `Selector` (its child selectors inherit it), or assign one to
+`Selector.store` for the whole process, to save them elsewhere. Inside a crawl, new fingerprints
+are written when the crawl ends rather than on every page, so the disk never holds up a request;
+outside an event loop they are written at once. `store.flush()` writes pending ones yourself.
 
 ### Markdown
 

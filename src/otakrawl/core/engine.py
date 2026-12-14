@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -26,6 +27,8 @@ from .scheduler import Scheduler
 from .spider import Spider
 
 log = logging.getLogger(__name__)
+
+_SELECTOR_MODULE = __name__.rsplit(".", 2)[0] + ".parsing.selector"
 
 
 class Engine:
@@ -228,6 +231,12 @@ class Engine:
             await self.fetcher.close()
         except Exception as exc:
             failed("Closing the fetcher", exc)
+        selector = sys.modules.get(_SELECTOR_MODULE)  # only if some page was parsed
+        if selector is not None:
+            try:
+                await selector.flush_dirty_stores()
+            except Exception as exc:
+                failed("Saving adaptive-selector fingerprints", exc)
         if error is not None:
             raise error
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from otakrawl.parsing import AdaptiveStore, Selector, parse_html, structured_data, to_markdown
+from otakrawl.parsing.selector import flush_dirty_stores, similarity
 
 
 @pytest.mark.parametrize(
@@ -72,3 +74,41 @@ def test_adaptive_selector_survives_a_rename(store: Path) -> None:
 def test_store_that_is_not_an_object_loads_empty(tmp_path: Path) -> None:
     (tmp_path / "bad.json").write_text("[1, 2]", "utf-8")
     assert AdaptiveStore(tmp_path / "bad.json").data == {}
+
+
+def test_store_defers_writes_inside_an_event_loop(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    store = AdaptiveStore(path)
+
+    async def crawl() -> bool:
+        Selector('<p class="a">x</p>', url="https://s.example", store=store).css(".a", auto_save=True)
+        written_during = path.exists()
+        await flush_dirty_stores()
+        return written_during
+
+    assert asyncio.run(crawl()) is False
+    assert ".a" in json.loads(path.read_text("utf-8"))["s.example"]
+
+
+def test_child_selectors_share_their_store(tmp_path: Path) -> None:
+    store = AdaptiveStore(tmp_path / "own.json")
+    root = Selector('<div><p class="a">x</p></div>', url="https://s.example", store=store)
+    root.css("div")[0].css(".a", auto_save=True)
+    assert store.load("s.example", ".a") is not None
+    assert Selector.store is None  # the process-wide store was never touched
+
+
+def test_pruned_adaptive_search_finds_the_brute_force_best(store: Path) -> None:
+    cards = "".join(
+        f'<div class="card c{i}"><h2>Title {i}</h2><span class="meta">{i * 7} eps</span></div>'
+        for i in range(60)
+    )
+    Selector(f"<main>{cards}</main>", url="https://s.example").css(".c42 .meta", auto_save=True)
+    renamed = cards.replace('class="meta"', 'class="info-v2"')
+    sel = Selector(f"<main>{renamed}</main>", url="https://s.example")
+    found = sel.css(".c42 .meta", adaptive=True)
+
+    fp = Selector.store.load("s.example", ".c42 .meta") if Selector.store else None
+    assert fp is not None
+    brute = max(sel.root.iter(), key=lambda e: similarity(fp, e))
+    assert found.get() == "294 eps" == " ".join(brute.text_content().split())

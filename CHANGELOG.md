@@ -43,6 +43,10 @@ All notable changes to otakrawl are listed here. The format follows
 - `map_site` obeys robots.txt, identifies itself, paces its requests and stops once it has `limit`
   URLs. With a large site the result is the first `limit` URLs found, not the alphabetically
   first.
+- Adaptive selectors: candidates are pruned with cheap upper bounds before the exact comparison,
+  so recovery on large pages is much faster with the same result. Inside an event loop,
+  fingerprints are written when the crawl ends instead of on every change, and `Selector(store=...)`
+  sets a store per selector.
 - **robots.txt follows RFC 9309 on errors:** a `5xx`, a `429` or a network error now disallows
   the site (`meta["robots_unreachable"]`) and is retried after `unreachable_retry` seconds;
   before, it allowed everything. robots.txt is fetched over one shared client with the crawler's

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import atexit
 import json
 import os
+import threading
+import weakref
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from lxml import etree
 from lxml import html as lxml_html
 from lxml.html import HtmlElement
 
@@ -15,16 +20,38 @@ from .document import parse_html
 #: Minimum similarity (0..1) for an adaptive match to be accepted.
 ADAPTIVE_THRESHOLD = 0.55
 
+#: Stores with unsaved changes, written when the interpreter exits.
+_DIRTY_STORES: weakref.WeakSet[AdaptiveStore] = weakref.WeakSet()
+
+
+@atexit.register
+def _flush_dirty_stores() -> None:
+    for store in list(_DIRTY_STORES):
+        store.flush()
+
+
+async def flush_dirty_stores() -> None:
+    """Write every store with unsaved changes, off the event loop (the engine's last step)."""
+    for store in list(_DIRTY_STORES):
+        await store.aflush()
+
 
 class AdaptiveStore:
     """Element fingerprints in a JSON file, keyed by domain and selector identifier.
 
     Writes are skipped when nothing changed and are atomic (temp file + rename),
     so a crash cannot leave a corrupt store; a corrupt or missing file loads as empty.
+
+    Outside an event loop each change is written at once. Inside one (a crawl),
+    writing the file would block every other request, so changes are kept in
+    memory and written by :meth:`flush`: the engine calls it when a crawl ends,
+    and it runs at interpreter exit for anything left over.
     """
 
     def __init__(self, path: str | Path = ".otakrawl_adaptive.json") -> None:
         self.path = Path(path)
+        self._lock = threading.Lock()
+        self._dirty = False
         try:
             data = json.loads(self.path.read_text("utf-8"))
         except (FileNotFoundError, ValueError):
@@ -36,63 +63,138 @@ class AdaptiveStore:
         if bucket.get(identifier) == fingerprint:
             return
         bucket[identifier] = fingerprint
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2), "utf-8")
-        os.replace(tmp, self.path)
+        self._dirty = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # plain synchronous code: nothing to block
+            self.flush()
+        else:
+            _DIRTY_STORES.add(self)
+
+    def flush(self) -> None:
+        """Write pending changes to disk (does nothing when there are none)."""
+        with self._lock:
+            if not self._dirty:
+                return
+            text = json.dumps(self.data, indent=2)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(text, "utf-8")
+            os.replace(tmp, self.path)
+            self._dirty = False
+        _DIRTY_STORES.discard(self)
+
+    async def aflush(self) -> None:
+        """:meth:`flush` in a worker thread, for use inside an event loop."""
+        if self._dirty:
+            await asyncio.to_thread(self.flush)
 
     def load(self, domain: str, identifier: str) -> dict[str, Any] | None:
         return self.data.get(domain, {}).get(identifier)
 
 
-def fingerprint(el: HtmlElement) -> dict[str, Any]:
-    """Describe an element with features that tend to survive redesigns."""
+def _tag(el: HtmlElement) -> str:
+    """The element's tag as text ('' for comments and processing instructions)."""
+    return el.tag if isinstance(el.tag, str) else ""
+
+
+def _shape(el: HtmlElement) -> dict[str, Any]:
+    """Every fingerprint feature except the text, which is the costly one to compute."""
     parent = el.getparent()
     return {
-        "tag": el.tag,
+        "tag": _tag(el),
         "attrs": dict(el.attrib),
-        "text": (el.text_content() or "").strip()[:200],
-        "path": [a.tag for a in reversed(list(el.iterancestors()))],
-        "parent_tag": parent.tag if parent is not None else "",
+        "path": [_tag(a) for a in reversed(list(el.iterancestors()))],
+        "parent_tag": _tag(parent) if parent is not None else "",
         # A comment's tag is a function: it is not an element, and not JSON either.
         "siblings": [s.tag for s in parent if isinstance(s.tag, str)] if parent is not None else [],
     }
 
 
-def _ratio(a: object, b: object) -> float:
-    return SequenceMatcher(None, str(a), str(b)).ratio()
+def _text(el: HtmlElement) -> str:
+    return (el.text_content() or "").strip()[:200]
 
 
-def similarity(fp: dict[str, Any], el: HtmlElement, ignore_text: bool = False) -> float:
+def fingerprint(el: HtmlElement) -> dict[str, Any]:
+    """Describe an element with features that tend to survive redesigns."""
+    return {**_shape(el), "text": _text(el)}
+
+
+# Weight of each fuzzy-compared feature; tag (2) and parent tag (0.5) are exact matches.
+_FUZZY_WEIGHTS = (("attrs", 2.0), ("path", 1.5), ("siblings", 1.0))
+_TEXT_WEIGHT = 3.0
+
+
+def _matcher(a: object, b: object) -> SequenceMatcher[str]:
+    return SequenceMatcher(None, str(a), str(b))
+
+
+def _comparable(fp: dict[str, Any], cand: dict[str, Any], key: str) -> tuple[object, object]:
+    if key == "attrs":
+        return sorted(fp["attrs"].items()), sorted(cand["attrs"].items())
+    return fp[key], cand[key]
+
+
+def similarity(
+    fp: dict[str, Any], el: HtmlElement, ignore_text: bool = False, floor: float | None = None
+) -> float:
     """Score 0..1 of how much ``el`` resembles fingerprint ``fp``.
 
     Weights: tag 2, text 3, attributes 2, DOM path 1.5, parent 0.5, siblings 1.
     ``ignore_text`` drops the text term (sibling list items differ in content by design).
+
+    With ``floor``, an element that provably cannot score above it returns 0.0
+    early: cheap upper bounds (:meth:`SequenceMatcher.quick_ratio`) are checked
+    before the exact comparisons, and the element's text is read last.
     """
     if not isinstance(el.tag, str):  # comments, processing instructions
         return 0.0
-    cand = fingerprint(el)
-    score = 2.0 if fp["tag"] == cand["tag"] else 0.0
-    score += 0.0 if ignore_text else 3.0 * _ratio(fp["text"], cand["text"])
-    score += 2.0 * _ratio(sorted(fp["attrs"].items()), sorted(cand["attrs"].items()))
-    score += 1.5 * _ratio(fp["path"], cand["path"])
-    score += 0.5 if fp["parent_tag"] == cand["parent_tag"] else 0.0
-    score += 1.0 * _ratio(fp["siblings"], cand["siblings"])
-    return score / (7.0 if ignore_text else 10.0)
+    total = 7.0 if ignore_text else 10.0
+    cand = _shape(el)
+    exact = (2.0 if fp["tag"] == cand["tag"] else 0.0) + (
+        0.5 if fp["parent_tag"] == cand["parent_tag"] else 0.0
+    )
+    matchers = [(w, _matcher(*_comparable(fp, cand, k))) for k, w in _FUZZY_WEIGHTS]
+    text_bound = 0.0 if ignore_text else _TEXT_WEIGHT
+
+    if floor is not None:
+        limit = floor * total
+        if exact + sum(w * m.real_quick_ratio() for w, m in matchers) + text_bound <= limit:
+            return 0.0
+        if exact + sum(w * m.quick_ratio() for w, m in matchers) + text_bound <= limit:
+            return 0.0
+    score = exact + sum(w * m.ratio() for w, m in matchers)
+    if floor is not None and score + text_bound <= floor * total:
+        return 0.0
+    if not ignore_text:
+        score += _TEXT_WEIGHT * _matcher(fp["text"], _text(el)).ratio()
+    return score / total
 
 
 class Selector:
     """A wrapper around one lxml element with CSS/XPath queries and helpers.
 
-    ``Selector.store`` is shared process-wide and created lazily on first
-    ``auto_save``/``adaptive`` use; assign your own :class:`AdaptiveStore` to
-    choose its location.
+    Fingerprints for ``auto_save``/``adaptive`` go to ``store``. Without one, the
+    process-wide ``Selector.store`` is used, created lazily on first use; assign
+    your own :class:`AdaptiveStore` to either to choose the file. Selectors
+    returned by a query share their parent's store.
     """
 
     store: AdaptiveStore | None = None
 
-    def __init__(self, text: str | None = None, *, root: HtmlElement | None = None, url: str = "") -> None:
+    def __init__(
+        self,
+        text: str | None = None,
+        *,
+        root: HtmlElement | None = None,
+        url: str = "",
+        store: AdaptiveStore | None = None,
+    ) -> None:
         self.root: HtmlElement = root if root is not None else parse_html(text)
         self.url = url
+        self._store = store
+
+    def _child(self, el: HtmlElement) -> Selector:
+        return Selector(root=el, url=self.url, store=self._store)
 
     def css(
         self, query: str, *, identifier: str | None = None, auto_save: bool = False, adaptive: bool = False
@@ -107,24 +209,43 @@ class Selector:
         found = [r for r in self.root.xpath(query) if isinstance(r, HtmlElement)]
         return self._finish(found, identifier or query, auto_save, adaptive)
 
-    def _finish(self, found: list[HtmlElement], key: str, auto_save: bool, adaptive: bool) -> SelectorList:
-        if (auto_save or adaptive) and Selector.store is None:
+    def _active_store(self) -> AdaptiveStore:
+        if self._store is not None:
+            return self._store
+        if Selector.store is None:
             Selector.store = AdaptiveStore()
-        store = Selector.store
-        domain = urlsplit(self.url).netloc or "local"
-        if found and auto_save and store is not None:
-            store.save(domain, key, fingerprint(found[0]))
-        if not found and adaptive and store is not None:
-            fp = store.load(domain, key)
-            if fp:
-                score, best = max(
-                    ((similarity(fp, e), e) for e in self.root.iter()),
-                    key=lambda pair: pair[0],
-                    default=(0.0, None),
-                )
-                if best is not None and score > ADAPTIVE_THRESHOLD:
-                    found = [best]
-        return SelectorList(Selector(root=e, url=self.url) for e in found)
+        return Selector.store
+
+    def _finish(self, found: list[HtmlElement], key: str, auto_save: bool, adaptive: bool) -> SelectorList:
+        if auto_save or adaptive:
+            store = self._active_store()
+            domain = urlsplit(self.url).netloc or "local"
+            if found and auto_save:
+                store.save(domain, key, fingerprint(found[0]))
+            if not found and adaptive:
+                fp = store.load(domain, key)
+                if fp:
+                    best = self._best_match(fp)
+                    if best is not None:
+                        found = [best]
+        return SelectorList(self._child(e) for e in found)
+
+    def _best_match(self, fp: dict[str, Any]) -> HtmlElement | None:
+        """The element most like ``fp`` scoring above the threshold, or ``None``.
+
+        Elements with the fingerprint's tag are scored first: they usually hold
+        the best match, which then raises the bar that prunes all the others.
+        """
+        best: HtmlElement | None = None
+        best_score = ADAPTIVE_THRESHOLD
+        elements = list(self.root.iter(etree.Element))
+        same_tag = [e for e in elements if e.tag == fp["tag"]]
+        others = [e for e in elements if e.tag != fp["tag"]]
+        for el in same_tag + others:
+            score = similarity(fp, el, floor=best_score)
+            if score > best_score:
+                best, best_score = el, score
+        return best
 
     @property
     def text(self) -> str:
@@ -150,19 +271,18 @@ class Selector:
         """Other elements on the page shaped like this one (e.g. the other product cards)."""
         fp = fingerprint(self.root)
         page = self.root.getroottree().getroot()
-        tag = self.root.tag
-        if not isinstance(tag, str):  # a comment or processing instruction has no shape to match
+        tag = _tag(self.root)
+        if not tag:
             return SelectorList()
         matches = [
             e
             for e in page.iter(tag)
             if e is not self.root and similarity(fp, e, ignore_text=True) >= threshold
         ]
-        return SelectorList(Selector(root=e, url=self.url) for e in matches)
+        return SelectorList(self._child(e) for e in matches)
 
     def __repr__(self) -> str:
-        tag = self.root.tag if isinstance(self.root.tag, str) else "?"
-        return f"<Selector {tag} {self.text[:40]!r}>"
+        return f"<Selector {_tag(self.root) or '?'} {self.text[:40]!r}>"
 
 
 class SelectorList(list[Selector]):
