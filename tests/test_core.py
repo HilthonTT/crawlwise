@@ -10,9 +10,9 @@ import httpx
 import pytest
 
 from otakrawl import mapper
-from otakrawl.core import Item, Spider
+from otakrawl.core import Engine, Item, Spider
 
-from .conftest import FakeFetcher, html_reply, run_spider
+from .conftest import FakeFetcher, html_reply, offline, run_spider
 
 
 class OutputSpider(Spider):
@@ -150,7 +150,7 @@ def test_url_helpers() -> None:
     assert url_origin("HTTPS://Api.Example:8443/x?y") == "https://api.example:8443"
 
 
-# --- engine: retries ------------------------------------------------
+# --- engine: retries and streaming ----------------------------------
 
 
 class Pages(Spider):
@@ -183,3 +183,17 @@ def test_retries_wait_for_their_backoff() -> None:
     assert [i["n"] for i in items] == [9]
     assert engine.stats["retries"] == 1
     assert calls[1] - calls[0] >= 0.2 * 0.75  # backoff with -25% jitter at most
+
+
+def test_keep_items_off_still_counts_and_pipelines_run() -> None:
+    items, engine = run_spider(Pages(), FakeFetcher(_page), keep_items=False)
+    assert items == []
+    assert engine.stats["items"] == 6
+
+
+def test_stream_yields_every_item() -> None:
+    async def collect() -> list[int]:
+        engine = Engine(Pages(), **offline(FakeFetcher(_page)))
+        return [item["n"] async for item in engine.stream()]
+
+    assert sorted(asyncio.run(collect())) == [0, 1, 2, 3, 4, 5]

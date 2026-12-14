@@ -38,6 +38,7 @@ built on [httpx](https://www.python-httpx.org/) and [lxml](https://lxml.de/).
 - [Parsing](#parsing)
 - [Mapping a site](#mapping-a-site)
 - [Spiders, requests and responses](#spiders-requests-and-responses)
+- [Running a crawl](#running-a-crawl)
 - [Scheduler](#scheduler)
 - [Fetchers](#fetchers)
 - [Downloader middlewares](#downloader-middlewares)
@@ -250,6 +251,35 @@ responses into `data`, and follows every link.
 
 Two requests are duplicates when their method, canonical URL (sorted query, lower-case host, no
 fragment) and body are equal. `canonicalize_url()` is exported if you need the same rule.
+
+## Running a crawl
+
+`Engine(spider, ...)` runs one spider to the end. `await engine.run()` returns the items, and
+`crawl(spider, ...)` does the same from synchronous code. `engine.stats` counts pages, items,
+retries, errors, responses by status, and requests that robots.txt blocked.
+
+```python
+from otakrawl.core import Engine
+from otakrawl.pipelines import JsonLinesPipeline
+
+engine = Engine(
+    BlogSpider(),
+    concurrency=8,
+    pipelines=[JsonLinesPipeline("posts.jsonl")],
+    keep_items=False,          # the pipeline writes them out: don't also keep them in memory
+)
+await engine.run()
+
+async for item in Engine(BlogSpider()).stream():  # items as they come, none kept
+    print(item["title"])
+```
+
+| Option | Effect |
+| ------ | ------ |
+| `concurrency`, `max_depth`, `max_pages` | Requests in flight, link depth, page budget. A spider's `custom_settings` override them. |
+| `middlewares`, `pipelines`, `fetcher` | Replace the default stack (see below). |
+| `obey_robots=True` | Check `robots.txt` before every request. |
+| `keep_items=True` | Collect items for `run()` to return. Turn it off for large crawls. |
 
 ## Scheduler
 

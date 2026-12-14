@@ -23,6 +23,8 @@ All notable changes to otakrawl are listed here. The format follows
 - `HttpFetcher(max_body_size=..., allowed_types=...)`: bodies are streamed, and oversized or binary
   responses are dropped before download with `ResponseSkipped` (counted as `skipped_*` in stats).
 - The `http2` extra, and a clear error when `HttpFetcher(http2=True)` lacks it.
+- `Engine.stream()` yields items as they are produced; `Engine(keep_items=False)` stops collecting
+  them, for crawls whose items a pipeline already writes out.
 - `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.
 
 ### Changed

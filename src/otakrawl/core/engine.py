@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from ..downloader.fetcher import FetcherRouter
@@ -40,6 +40,8 @@ class Engine:
         pipelines: Item pipelines, run in order.
         fetcher: Download router; defaults to HTTP with browser escalation.
         obey_robots: Check robots.txt before every request.
+        keep_items: Collect items for :meth:`run` to return. Turn it off for large
+            crawls whose items a pipeline already writes out, to keep memory flat.
     """
 
     def __init__(
@@ -53,6 +55,7 @@ class Engine:
         pipelines: list[Pipeline] | None = None,
         fetcher: FetcherRouter | None = None,
         obey_robots: bool = True,
+        keep_items: bool = True,
     ) -> None:
         self.spider = spider
         settings = {
@@ -82,11 +85,13 @@ class Engine:
         self.middlewares = middlewares
         self.pipelines = pipelines or []
         self.fetcher = fetcher or FetcherRouter()
+        self.keep_items = keep_items
         self.stats: Counter[str] = Counter()
         self.items: list[Item] = []
         self._cond: asyncio.Condition | None = None
         self._active = 0
         self._delayed: dict[asyncio.Task[None], Request] = {}
+        self._item_sink: Callable[[Item], None] | None = None
 
     @property
     def _wake(self) -> asyncio.Condition:
@@ -95,7 +100,10 @@ class Engine:
         return self._cond
 
     async def run(self) -> list[Item]:
-        """Run the crawl and return every item that survived the pipelines."""
+        """Run the crawl and return every item that survived the pipelines.
+
+        The list is empty with ``keep_items=False``.
+        """
         self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
         try:
@@ -114,6 +122,31 @@ class Engine:
             await self._shutdown(opened)
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
         return self.items
+
+    async def stream(self) -> AsyncIterator[Item]:
+        """Run the crawl and yield each item as soon as it leaves the pipelines.
+
+        Items are not collected (as with ``keep_items=False``). Stopping the
+        iteration early cancels the crawl. Errors of the crawl are raised at the
+        end of the iteration.
+        """
+        queue: asyncio.Queue[Item | None] = asyncio.Queue()
+        keep, self.keep_items = self.keep_items, False
+        self._item_sink = queue.put_nowait
+        task = asyncio.create_task(self.run())
+        task.add_done_callback(lambda _: queue.put_nowait(None))
+        try:
+            while (item := await queue.get()) is not None:
+                yield item
+            await task  # re-raise what stopped the crawl, if anything
+        finally:
+            self.keep_items, self._item_sink = keep, None
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     async def _shutdown(self, pipelines: list[Pipeline]) -> None:
         """Close every opened pipeline, the middlewares and the fetcher, even if one of them fails."""
@@ -281,7 +314,10 @@ class Engine:
                 self.stats["dropped"] += 1
                 return
             item = processed
-        self.items.append(item)
+        if self.keep_items:
+            self.items.append(item)
+        if self._item_sink is not None:
+            self._item_sink(item)
         self.stats["items"] += 1
 
 
