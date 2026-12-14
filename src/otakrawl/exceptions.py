@@ -11,3 +11,16 @@ class ExtractionError(OtakrawlError):
 
 class SourceError(OtakrawlError):
     """A data source (API) answered with an error or with something that is not JSON."""
+
+
+class ResponseSkipped(OtakrawlError):
+    """A response was deliberately not downloaded in full.
+
+    ``reason`` is ``"too_large"`` (over the fetcher's ``max_body_size``) or
+    ``"content_type"`` (a media type the fetcher was told not to download).
+    """
+
+    def __init__(self, url: str, reason: str, detail: str = "") -> None:
+        self.url = url
+        self.reason = reason
+        super().__init__(f"skipped {url}: {reason}" + (f" ({detail})" if detail else ""))

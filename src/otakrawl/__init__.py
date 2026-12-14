@@ -20,7 +20,7 @@ from .downloader import (
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
-from .exceptions import ExtractionError, OtakrawlError, SourceError
+from .exceptions import ExtractionError, OtakrawlError, ResponseSkipped, SourceError
 from .mapper import map_site
 from .parsing import AdaptiveStore, Selector, SelectorList, structured_data, to_markdown
 from .pipelines import CleanTextPipeline, DedupePipeline, JsonLinesPipeline, Pipeline
@@ -46,6 +46,7 @@ __all__ = [
     "Pipeline",
     "Request",
     "Response",
+    "ResponseSkipped",
     "RetryMiddleware",
     "RobotsTxtMiddleware",
     "Scheduler",

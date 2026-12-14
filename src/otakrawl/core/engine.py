@@ -16,6 +16,7 @@ from ..downloader.middlewares import (
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
+from ..exceptions import ResponseSkipped
 from ..pipelines import Pipeline
 from .models import Item, Request, Response
 from .scheduler import Scheduler
@@ -143,6 +144,9 @@ class Engine:
             self._active += 1
             try:
                 await self._process(request)
+            except ResponseSkipped as exc:
+                self.stats[f"skipped_{exc.reason}"] += 1
+                log.info("%s", exc)
             except Exception as exc:  # one bad page must not stop the crawl
                 self.stats["errors"] += 1
                 log.warning("Error on %s: %r", request.url, exc)

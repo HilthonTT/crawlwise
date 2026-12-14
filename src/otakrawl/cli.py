@@ -80,6 +80,9 @@ def _why_empty(stats: Counter[str]) -> str:
         return "the site's robots.txt could not be read, so nothing may be fetched yet"
     if stats["robots_blocked"]:
         return "robots.txt disallows it"
+    skipped = sorted(k.removeprefix("skipped_") for k in stats if k.startswith("skipped_"))
+    if skipped:
+        return "the response was skipped (" + ", ".join(s.replace("_", " ") for s in skipped) + ")"
     statuses = sorted(k.removeprefix("status_") for k in stats if k.startswith("status_"))
     if statuses:
         return "the server answered HTTP " + ", ".join(statuses)

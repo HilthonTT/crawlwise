@@ -20,6 +20,9 @@ All notable changes to otakrawl are listed here. The format follows
 - A test suite, CI on Linux, Windows and macOS, a weekly check of the live APIs, and releases
   to PyPI from version tags.
 - Test coverage in CI.
+- `HttpFetcher(max_body_size=..., allowed_types=...)`: bodies are streamed, and oversized or binary
+  responses are dropped before download with `ResponseSkipped` (counted as `skipped_*` in stats).
+- The `http2` extra, and a clear error when `HttpFetcher(http2=True)` lacks it.
 - `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.
 
 ### Changed

@@ -58,7 +58,8 @@ Optional extras:
 | --------- | --------------------------------------- | ------------------------------------- |
 | `browser` | [Playwright](https://playwright.dev/python/) | `BrowserFetcher` and escalation of blocked pages |
 | `ai`      | [anthropic](https://pypi.org/project/anthropic/) | Claude-powered extraction (`AIExtractor`, `BrowserAgent`) |
-| `all`     | both of the above                       |                                       |
+| `http2`   | [h2](https://pypi.org/project/h2/)      | `HttpFetcher(http2=True)`             |
+| `all`     | all of the above                        |                                       |
 
 ```bash
 pip install "otakrawl[browser] @ git+https://github.com/HilthonTT/otakrawl"
@@ -261,8 +262,13 @@ request is a duplicate, too deep, off-domain or over the page budget. Retries do
 
 All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `await close()`.
 
-- **`HttpFetcher(timeout=30.0, http2=False)`**: a pooled `httpx.AsyncClient`. Fast, no
-  JavaScript.
+- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES)`**:
+  a pooled `httpx.AsyncClient`. Fast, no JavaScript. Bodies are streamed, so a response over
+  `max_body_size`, or of a media type outside `allowed_types` (shell patterns; by default text,
+  HTML, JSON and XML), is dropped before it is downloaded and raises `ResponseSkipped`. Pass
+  `allowed_types=None` to download images or archives, and `max_body_size=None` to lift the cap.
+  `http2=True` needs `otakrawl[http2]`. The engine counts skipped responses as
+  `skipped_too_large` or `skipped_content_type` in its stats, not as errors.
 - **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000)`**:
   renders pages in headless Chromium through Playwright. Images, media and fonts are skipped by
   default; `wait_selector` waits for an element before the page counts as ready.

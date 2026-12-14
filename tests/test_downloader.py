@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import random
 from typing import Any
 
 import httpx
 import pytest
 
-from otakrawl.core import Request, Response
+from otakrawl.core import Request, Response, Spider
 from otakrawl.downloader import (
     AutoThrottleMiddleware,
     DefaultHeadersMiddleware,
     FetcherRouter,
+    HttpFetcher,
     RobotsTxtMiddleware,
 )
 from otakrawl.downloader.middlewares import DEFAULT_USER_AGENT, robots
+from otakrawl.exceptions import ResponseSkipped
 
-from .conftest import FakeFetcher
+from .conftest import FakeFetcher, run_spider
+
+
+class OneUrl(Spider):
+    start_urls = ["https://site.example/"]
 
 
 def test_throttle_jitter_never_undercuts_site_delays() -> None:
@@ -168,3 +175,56 @@ def test_robots_is_fetched_once_with_a_real_user_agent(monkeypatch: pytest.Monke
     assert [r is None for r in results] == [True, False, True]
     assert len(seen) == 1
     assert seen[0].headers["user-agent"] == DEFAULT_USER_AGENT
+
+
+# --- HttpFetcher limits -------------------------------------------------------------------
+
+
+def _fetch(fetcher: HttpFetcher, response: httpx.Response) -> Response:
+    async def go() -> Response:
+        fetcher.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: response))
+        try:
+            return await fetcher.fetch(Request("https://site.example/file"))
+        finally:
+            await fetcher.close()
+
+    return asyncio.run(go())
+
+
+def test_fetcher_skips_binary_types() -> None:
+    zipped = httpx.Response(200, headers={"Content-Type": "application/zip"}, content=b"PK")
+    with pytest.raises(ResponseSkipped) as exc:
+        _fetch(HttpFetcher(), zipped)
+    assert exc.value.reason == "content_type"
+    assert _fetch(HttpFetcher(allowed_types=None), zipped).body == b"PK"
+
+
+def test_fetcher_refuses_oversized_bodies() -> None:
+    declared = httpx.Response(200, headers={"Content-Type": "text/html"}, content=b"x" * 100)
+    with pytest.raises(ResponseSkipped, match="100 bytes"):
+        _fetch(HttpFetcher(max_body_size=10), declared)
+
+    async def chunks() -> Any:
+        for _ in range(10):
+            yield b"x" * 10
+
+    undeclared = httpx.Response(200, headers={"Content-Type": "text/html"}, content=chunks())
+    with pytest.raises(ResponseSkipped) as exc:
+        _fetch(HttpFetcher(max_body_size=50), undeclared)
+    assert exc.value.reason == "too_large"
+
+
+def test_skipped_responses_are_counted_not_errors() -> None:
+    class Skips(FakeFetcher):
+        async def fetch(self, request: Request) -> Response:
+            raise ResponseSkipped(request.url, "too_large")
+
+    _, engine = run_spider(OneUrl(), Skips(lambda r: (200, "text/html", "")))
+    assert engine.stats["skipped_too_large"] == 1
+    assert engine.stats["errors"] == 0
+
+
+@pytest.mark.skipif(importlib.util.find_spec("h2") is not None, reason="h2 is installed")
+def test_http2_without_h2_explains_the_extra() -> None:
+    with pytest.raises(ImportError, match=r"otakrawl\[http2\]"):
+        HttpFetcher(http2=True)

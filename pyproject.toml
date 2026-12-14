@@ -40,7 +40,8 @@ Changelog = "https://github.com/HilthonTT/otakrawl/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 ai = ["anthropic>=2.20"]
 browser = ["playwright>=1.45"]
-all = ["otakrawl[ai,browser]"]
+http2 = ["httpx[http2]>=0.27"]
+all = ["otakrawl[ai,browser,http2]"]
 # Tools are pinned to a minor version: a new ruff or mypy release adds rules and checks,
 # which must not turn CI red on its own. Raise the pins deliberately, in their own change.
 dev = [
