@@ -55,12 +55,12 @@ pip install "otakrawl @ git+https://github.com/HilthonTT/otakrawl"
 
 Optional extras:
 
-| Extra     | Adds                                    | For                                   |
-| --------- | --------------------------------------- | ------------------------------------- |
-| `browser` | [Playwright](https://playwright.dev/python/) | `BrowserFetcher` and escalation of blocked pages |
+| Extra     | Adds                                             | For                                                       |
+| --------- | ------------------------------------------------ | --------------------------------------------------------- |
+| `browser` | [Playwright](https://playwright.dev/python/)     | `BrowserFetcher` and escalation of blocked pages          |
 | `ai`      | [anthropic](https://pypi.org/project/anthropic/) | Claude-powered extraction (`AIExtractor`, `BrowserAgent`) |
-| `http2`   | [h2](https://pypi.org/project/h2/)      | `HttpFetcher(http2=True)`             |
-| `all`     | all of the above                        |                                       |
+| `http2`   | [h2](https://pypi.org/project/h2/)               | `HttpFetcher(http2=True)`                                 |
+| `all`     | all of the above                                 |                                                           |
 
 ```bash
 pip install "otakrawl[browser] @ git+https://github.com/HilthonTT/otakrawl"
@@ -120,16 +120,16 @@ chapters = asyncio.run(Engine(MangaDexChapterSpider("https://mangadex.org/title/
 watching = asyncio.run(Engine(AniListUserListSpider("username", statuses=["current"])).run())
 ```
 
-| Spider | Source | Gives |
-| ------ | ------ | ----- |
-| `AniListSpider` | AniList GraphQL | search, a season, or the most popular titles |
-| `JikanSpider` | Jikan (MyAnimeList) | search or the top titles |
-| `MangaDexSpider` | MangaDex | manga search or the most followed |
-| `KitsuSpider` | Kitsu | search or the most popular; see the note below |
-| `MediaPageSpider` | any website | records from JSON-LD on title pages, or from Claude when there is none |
-| `AiringScheduleSpider` | AniList | `{episode, airing_at, media}` per episode in a time window |
-| `AniListUserListSpider` | AniList | `{status, score, progress, started, completed, media}` per list entry |
-| `MangaDexChapterSpider` | MangaDex | `{chapter, volume, title, language, published_at, groups, url}` per chapter |
+| Spider                  | Source              | Gives                                                                       |
+| ----------------------- | ------------------- | --------------------------------------------------------------------------- |
+| `AniListSpider`         | AniList GraphQL     | search, a season, or the most popular titles                                |
+| `JikanSpider`           | Jikan (MyAnimeList) | search or the top titles                                                    |
+| `MangaDexSpider`        | MangaDex            | manga search or the most followed                                           |
+| `KitsuSpider`           | Kitsu               | search or the most popular; see the note below                              |
+| `MediaPageSpider`       | any website         | records from JSON-LD on title pages, or from Claude when there is none      |
+| `AiringScheduleSpider`  | AniList             | `{episode, airing_at, media}` per episode in a time window                  |
+| `AniListUserListSpider` | AniList             | `{status, score, progress, started, completed, media}` per list entry       |
+| `MangaDexChapterSpider` | MangaDex            | `{chapter, volume, title, language, published_at, groups, url}` per chapter |
 
 The API spiders send an honest user agent, use one connection per host and keep under each
 API's published rate limit. Adult titles are left out unless you pass `include_adult=True`.
@@ -253,11 +253,11 @@ lists of them). Override `start_requests()` for logins, POSTs or computed URLs. 
 `parse` saves each HTML page as Markdown (`url`, `status`, `title`, `markdown`), decodes JSON
 responses into `data`, and follows every link.
 
-| Class      | What it is |
-| ---------- | ---------- |
-| `Request`  | URL, `callback`, `method`, `headers`, `body`, `meta` (data passed between callbacks), `priority`, `depth`, `dont_filter`, and `fetcher` (`"http"` or `"browser"`). `Request.post_json(url, payload)` builds a JSON POST for GraphQL and other APIs. |
+| Class      | What it is                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Request`  | URL, `callback`, `method`, `headers`, `body`, `meta` (data passed between callbacks), `priority`, `depth`, `dont_filter`, and `fetcher` (`"http"` or `"browser"`). `Request.post_json(url, payload)` builds a JSON POST for GraphQL and other APIs.                                                                                                                                    |
 | `Response` | `url` (after redirects), `status`, `headers`, `body`, the original `request` and `elapsed`. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
-| `Item`     | A `dict` that also allows `item.title` access. |
+| `Item`     | A `dict` that also allows `item.title` access.                                                                                                                                                                                                                                                                                                                                         |
 
 Two requests are duplicates when their method, canonical URL (sorted query, lower-case host, no
 fragment) and body are equal. `canonicalize_url()` is exported if you need the same rule.
@@ -286,14 +286,14 @@ async for item in Engine(BlogSpider()).stream():  # items as they come, none kep
     print(item["title"])
 ```
 
-| Option | Effect |
-| ------ | ------ |
-| `concurrency`, `max_depth`, `max_pages` | Requests in flight, link depth, page budget. A spider's `custom_settings` override them. |
-| `middlewares`, `pipelines`, `fetcher` | Replace the default stack (see below). |
-| `obey_robots=True` | Check `robots.txt` before every request. |
-| `keep_items=True` | Collect items for `run()` to return. Turn it off for large crawls. |
-| `job_dir` | If the crawl stops early (Ctrl+C, cancellation, an error), its queue and duplicate filter are saved in this folder, and the next run with it continues from there. A finished crawl clears it. Callbacks must be methods of the spider and `meta` must be JSON to be saved; pages being processed at the stop are fetched again. |
-| `cache_dir` | Put `HttpCacheMiddleware` first in the stack. |
+| Option                                  | Effect                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`, `max_depth`, `max_pages` | Requests in flight, link depth, page budget. A spider's `custom_settings` override them.                                                                                                                                                                                                                                         |
+| `middlewares`, `pipelines`, `fetcher`   | Replace the default stack (see below).                                                                                                                                                                                                                                                                                           |
+| `obey_robots=True`                      | Check `robots.txt` before every request.                                                                                                                                                                                                                                                                                         |
+| `keep_items=True`                       | Collect items for `run()` to return. Turn it off for large crawls.                                                                                                                                                                                                                                                               |
+| `job_dir`                               | If the crawl stops early (Ctrl+C, cancellation, an error), its queue and duplicate filter are saved in this folder, and the next run with it continues from there. A finished crawl clears it. Callbacks must be methods of the spider and `meta` must be JSON to be saved; pages being processed at the stop are fetched again. |
+| `cache_dir`                             | Put `HttpCacheMiddleware` first in the stack.                                                                                                                                                                                                                                                                                    |
 
 ## Scheduler
 
@@ -327,12 +327,12 @@ All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `aw
 
 Middlewares wrap each fetch. Subclass `BaseMiddleware` and override any of three hooks:
 
-| Hook | Return |
-| ---- | ------ |
-| `process_request(request)` | `None` to go on, or a `Response` to skip the fetch |
-| `process_response(request, response)` | the `Response`, or a `Request` to schedule instead |
-| `process_exception(request, exc)` | `None`, or a `Request` to retry |
-| `close()` | nothing; called once when the crawl ends, to release connections or files |
+| Hook                                  | Return                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------- |
+| `process_request(request)`            | `None` to go on, or a `Response` to skip the fetch                        |
+| `process_response(request, response)` | the `Response`, or a `Request` to schedule instead                        |
+| `process_exception(request, exc)`     | `None`, or a `Request` to retry                                           |
+| `close()`                             | nothing; called once when the crawl ends, to release connections or files |
 
 Built in:
 
