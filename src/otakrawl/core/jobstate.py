@@ -74,6 +74,8 @@ class SavedCrawl:
     requests: list[Request] = field(default_factory=list)
     seen: set[str] = field(default_factory=set)
     scheduled: int = 0
+    #: What each pipeline's ``get_state()`` returned, in pipeline order.
+    pipelines: list[Any] = field(default_factory=list)
 
 
 class JobState:
@@ -94,6 +96,8 @@ class JobState:
             data = json.loads(self.path.read_text("utf-8"))
         except FileNotFoundError:
             return None
+        except ValueError as exc:
+            raise ValueError(f"{self.path} is damaged ({exc}); delete it to start over") from exc
         if data.get("version") != STATE_VERSION:
             raise ValueError(
                 f"{self.path} was written by another version of otakrawl; delete it to start over"
@@ -107,20 +111,35 @@ class JobState:
             requests=[request_from_dict(r, self.spider) for r in data["requests"]],
             seen=set(data["seen"]),
             scheduled=int(data["scheduled"]),
+            pipelines=list(data.get("pipelines") or []),
         )
 
-    def save(self, requests: list[Request], seen: set[str], scheduled: int) -> int:
-        """Write the state atomically; return how many requests could not be saved."""
+    def save(
+        self, requests: list[Request], seen: set[str], scheduled: int, pipelines: list[Any] | None = None
+    ) -> int:
+        """Write the state atomically; return how many requests could not be saved.
+
+        ``pipelines`` holds each pipeline's state; one that is not JSON is saved as ``None``.
+        """
         saved = [d for d in (request_to_dict(r, self.spider) for r in requests) if d is not None]
         lost = len(requests) - len(saved)
         if lost:
             log.warning("%d request(s) have a callback or meta that cannot be saved; they are lost", lost)
+        states: list[Any] = []
+        for i, state in enumerate(pipelines or []):
+            try:
+                json.dumps(state)
+            except (TypeError, ValueError):
+                log.warning("The state of pipeline %d is not JSON; it is not saved", i)
+                state = None
+            states.append(state)
         data = {
             "version": STATE_VERSION,
             "spider": self.spider.name,
             "scheduled": scheduled,
             "seen": sorted(seen),
             "requests": saved,
+            "pipelines": states,
         }
         self.directory.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")

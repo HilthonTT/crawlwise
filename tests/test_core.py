@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import httpx
 import pytest
 
 from otakrawl import mapper
-from otakrawl.core import Engine, Item, Spider
+from otakrawl.core import Engine, Item, Request, Spider
 
 from .conftest import FakeFetcher, html_reply, offline, run_spider
 
@@ -253,6 +254,72 @@ def test_an_interrupted_crawl_resumes_where_it_stopped(tmp_path: Path) -> None:
     assert not (job / "state.json").exists()  # ...and a finished crawl clears its state
 
 
+def test_a_resumed_crawl_continues_its_output_and_dedupe_state(tmp_path: Path) -> None:
+    from otakrawl.pipelines import DedupePipeline, JsonLinesPipeline
+
+    job, out = tmp_path / "job", tmp_path / "out.jsonl"
+    stuck = asyncio.Event()
+
+    class Hangs(FakeFetcher):
+        async def fetch(self, request: Any) -> Any:
+            if request.url.endswith("/3"):
+                stuck.set()
+                await asyncio.Event().wait()
+            return await super().fetch(request)
+
+    def pipelines() -> list[Any]:
+        return [DedupePipeline(keys=["n"]), JsonLinesPipeline(out)]
+
+    async def interrupted() -> DedupePipeline:
+        pipes = pipelines()
+        engine = Engine(Pages(), concurrency=1, job_dir=job, pipelines=pipes, **offline(Hangs(_page)))
+        task = asyncio.create_task(engine.run())
+        await stuck.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return pipes[0]
+
+    before = asyncio.run(interrupted()).seen
+    assert before and out.read_text("utf-8")
+    pipes = pipelines()
+    run_spider(Pages(), FakeFetcher(_page), job_dir=job, pipelines=pipes)
+    assert pipes[0].resumed and before <= pipes[0].seen  # what it saw before the stop came back
+    lines = [json.loads(line)["n"] for line in out.read_text("utf-8").splitlines()]
+    assert sorted(lines) == [0, 1, 2, 3, 4, 5]  # the first run's lines were kept, none twice
+
+
+def test_a_new_crawl_starts_its_output_afresh(tmp_path: Path) -> None:
+    from otakrawl.pipelines import JsonLinesPipeline
+
+    out = tmp_path / "out.jsonl"
+    out.write_text('{"old": 1}\n', "utf-8")
+    run_spider(Pages(), FakeFetcher(_page), job_dir=tmp_path / "job", pipelines=[JsonLinesPipeline(out)])
+    assert len(out.read_text("utf-8").splitlines()) == 6
+
+
+def test_a_slow_site_does_not_hold_up_another() -> None:
+    from otakrawl.downloader import AutoThrottleMiddleware
+
+    class TwoSites(Spider):
+        name = "two"
+
+        def start_requests(self) -> Any:
+            for i in range(6):
+                yield Request(f"https://slow.test/{i}")
+            yield Request("https://fast.test/0")
+
+        def parse(self, response: Any) -> Any:
+            yield {"url": response.url}
+
+    fetcher = FakeFetcher(_page)
+    throttle = AutoThrottleMiddleware(start_delay=0.1, min_delay=0.1, max_delay=0.1)
+    run_spider(TwoSites(), fetcher, concurrency=2, middlewares=[throttle])
+    # Before, both workers queued behind slow.test and fast.test came last.
+    assert fetcher.urls.index("https://fast.test/0") == 1
+    assert not throttle._claims and not throttle._claimed  # every claim was released
+
+
 def test_a_crawl_that_cannot_start_keeps_the_saved_state(tmp_path: Path) -> None:
     from otakrawl.pipelines import Pipeline
 
@@ -260,10 +327,19 @@ def test_a_crawl_that_cannot_start_keeps_the_saved_state(tmp_path: Path) -> None
         async def open(self) -> None:
             raise OSError("disk full")
 
-    (tmp_path / "state.json").write_text("saved", "utf-8")
+    from otakrawl.core.jobstate import JobState
+
+    JobState(tmp_path, Pages()).save([Request("https://site.test/a")], {"x"}, 1)
+    saved = (tmp_path / "state.json").read_text("utf-8")
     with pytest.raises(OSError):
         run_spider(Pages(), FakeFetcher(_page), job_dir=tmp_path, pipelines=[Broken()])
-    assert (tmp_path / "state.json").read_text("utf-8") == "saved"
+    assert (tmp_path / "state.json").read_text("utf-8") == saved
+
+
+def test_a_damaged_job_state_says_so(tmp_path: Path) -> None:
+    (tmp_path / "state.json").write_text("{not json", "utf-8")
+    with pytest.raises(ValueError, match="damaged"):
+        run_spider(Pages(), FakeFetcher(_page), job_dir=tmp_path)
 
 
 def test_a_job_folder_belongs_to_one_spider(tmp_path: Path) -> None:
@@ -284,3 +360,24 @@ def test_http_cache_replays_responses(tmp_path: Path) -> None:
     assert len(first.requests) == 6
     assert again.requests == []
     assert len(items) == 6 and engine.stats["cached"] == 6
+
+
+def test_scheduler_serves_the_best_ready_site() -> None:
+    from otakrawl.core.scheduler import Scheduler
+
+    sched = Scheduler()
+    for url, prio in [("https://a.test/1", 5), ("https://b.test/1", 1), ("https://b.test/2", 0)]:
+        sched.enqueue(Request(url, priority=prio))
+    waits = {"a.test": 2.0, "b.test": 0.0}
+
+    def wait_for(r: Request) -> float:
+        return waits[r.url.split("/")[2]]
+
+    request, wait = sched.next_ready(wait_for)
+    assert request is not None and request.url == "https://b.test/1" and wait is None
+    waits["b.test"] = 1.0
+    assert sched.next_ready(wait_for) == (None, 1.0)  # every site waits: the soonest is given
+    assert [r.url for r in sched.pending()] == ["https://a.test/1", "https://b.test/2"]
+    assert len(sched) == 2
+    assert sched.next_request() is not None and sched.next_request() is not None
+    assert sched.next_ready(wait_for) == (None, None) and len(sched) == 0

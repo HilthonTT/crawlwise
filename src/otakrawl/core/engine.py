@@ -54,7 +54,11 @@ class Engine:
             point instead of the start requests. A finished crawl clears it.
             Requests whose callback is not a method of the spider, or whose
             ``meta`` is not JSON, cannot be saved. Pages that were being
-            processed when the crawl stopped are fetched again on resume.
+            processed when the crawl stopped are fetched again on resume, so
+            their items may come twice (a ``DedupePipeline`` removes them).
+            Pipelines are told they are resumed (``JsonLinesPipeline``
+            appends) and get their saved state back (``DedupePipeline``
+            remembers what it saw).
         cache_dir: Keep responses in this folder and replay them on later runs
             (:class:`~otakrawl.downloader.middlewares.HttpCacheMiddleware`, 24 h).
             Added in front of ``middlewares`` when those are given too.
@@ -133,10 +137,12 @@ class Engine:
         opened: list[Pipeline] = []
         started = finished = False
         try:
+            # Before the pipelines open: they need to know whether to continue their output.
+            resumed = self._resume()
             for p in self.pipelines:
                 await p.open()
                 opened.append(p)
-            if not self._resume():
+            if not resumed:
                 for req in self.spider.start_requests():
                     self.scheduler.enqueue(req)
             started = True
@@ -178,13 +184,26 @@ class Engine:
                     pass
 
     def _resume(self) -> bool:
-        """Load the saved state of an interrupted crawl; ``False`` if there is none."""
+        """Load the saved state of an interrupted crawl; ``False`` if there is none.
+
+        Marks every pipeline as resumed and gives each its saved state back.
+        """
         if self.job is None:
             return False
         saved = self.job.load()
         if saved is None:
             return False
         self.scheduler.restore(saved.requests, saved.seen, saved.scheduled)
+        if saved.pipelines and len(saved.pipelines) != len(self.pipelines):
+            log.warning(
+                "The saved crawl had %d pipeline(s) and this one has %d; their state is not restored",
+                len(saved.pipelines),
+                len(self.pipelines),
+            )
+        for i, p in enumerate(self.pipelines):
+            p.resumed = True
+            if len(saved.pipelines) == len(self.pipelines) and saved.pipelines[i] is not None:
+                p.set_state(saved.pipelines[i])
         self.stats["resumed"] = len(saved.requests)
         log.info("Resuming %s with %d queued request(s)", self.spider.name, len(saved.requests))
         return True
@@ -213,7 +232,8 @@ class Engine:
                     self.job.clear()
                 else:
                     pending = [*self._in_flight.values(), *delayed, *self.scheduler.pending()]
-                    self.job.save(pending, self.scheduler.dupes.seen, self.scheduler.scheduled)
+                    states = [p.get_state() for p in self.pipelines]
+                    self.job.save(pending, self.scheduler.dupes.seen, self.scheduler.scheduled, states)
                     log.info("Saved %d request(s) to %s to resume later", len(pending), self.job.path)
             except Exception as exc:
                 failed("Saving the job state", exc)
@@ -240,16 +260,33 @@ class Engine:
         if error is not None:
             raise error
 
+    def _ready_in(self, request: Request) -> float:
+        """Seconds before the middlewares would let ``request`` through without waiting."""
+        return max((mw.ready_in(request) for mw in self.middlewares), default=0.0)
+
     async def _worker(self) -> None:
         wake = self._wake
         while True:
             async with wake:
-                while (request := self.scheduler.next_request()) is None:
-                    # Queue empty, nobody busy, no retry pending: nothing can add work any more.
-                    if self._active == 0 and not self._delayed:
-                        wake.notify_all()
-                        return
-                    await wake.wait()
+                while True:
+                    # A site that must wait (AutoThrottle) is skipped for one that need not,
+                    # so a slow site never ties up every worker while others sit idle.
+                    request, wait = self.scheduler.next_ready(self._ready_in)
+                    if request is not None:
+                        break
+                    if wait is None:
+                        # Queue empty, nobody busy, no retry pending: nothing can add work any more.
+                        if self._active == 0 and not self._delayed:
+                            wake.notify_all()
+                            return
+                        await wake.wait()
+                    else:
+                        try:
+                            await asyncio.wait_for(wake.wait(), wait)
+                        except asyncio.TimeoutError:
+                            pass  # the soonest site may be contacted now
+                for mw in self.middlewares:
+                    mw.claim(request)
                 self._active += 1
                 self._in_flight[id(request)] = request
             try:
@@ -260,6 +297,9 @@ class Engine:
             except Exception as exc:  # one bad page must not stop the crawl
                 self.stats["errors"] += 1
                 log.warning("Error on %s: %r", request.url, exc)
+            finally:
+                for mw in self.middlewares:
+                    mw.release(request)
             # Not reached on cancellation: the request stays in flight, and is saved with the job.
             self._in_flight.pop(id(request), None)
             self._active -= 1

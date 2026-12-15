@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import heapq
 import itertools
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from .models import Request
+from .models import Request, url_host
+
+_Entry = tuple[int, int, Request]
 
 
 class DupeFilter:
@@ -30,12 +33,17 @@ class Scheduler:
     Higher ``Request.priority`` is served first; equal priorities are FIFO.
     Retries (``meta["retry_times"] > 0``) do not count against ``max_pages``:
     they are new attempts at a page already counted.
+
+    Requests are kept in one queue per site (``host[:port]``), so that
+    :meth:`next_ready` can skip a site that must not be contacted yet and serve
+    the best request of another one, instead of making a worker wait in line.
     """
 
     def __init__(
         self, max_depth: int = 3, allowed_domains: list[str] | None = None, max_pages: int | None = None
     ) -> None:
-        self._heap: list[tuple[int, int, Request]] = []
+        self._queues: dict[str, list[_Entry]] = {}
+        self._size = 0
         self._counter = itertools.count()
         self.dupes = DupeFilter()
         self.max_depth = max_depth
@@ -62,14 +70,15 @@ class Scheduler:
         # A retry has the fingerprint of the attempt that failed: the filter would drop it.
         if not is_retry and not self.dupes.allow(request):
             return False
-        heapq.heappush(self._heap, (-request.priority, next(self._counter), request))
+        self._push(request)
         if not is_retry:
             self.scheduled += 1
         return True
 
     def pending(self) -> list[Request]:
         """The queued requests in the order they would be served (the queue is unchanged)."""
-        return [entry[-1] for entry in sorted(self._heap, key=lambda e: e[:2])]
+        entries = [e for queue in self._queues.values() for e in queue]
+        return [entry[-1] for entry in sorted(entries, key=lambda e: e[:2])]
 
     def restore(self, requests: list[Request], seen: set[str], scheduled: int) -> None:
         """Load a saved crawl: queue ``requests`` as they are, with the given filter state.
@@ -80,11 +89,48 @@ class Scheduler:
         self.dupes.seen |= seen
         self.scheduled = scheduled
         for request in requests:
-            heapq.heappush(self._heap, (-request.priority, next(self._counter), request))
+            self._push(request)
+
+    def _push(self, request: Request) -> None:
+        queue = self._queues.setdefault(url_host(request.url), [])
+        heapq.heappush(queue, (-request.priority, next(self._counter), request))
+        self._size += 1
+
+    def _pop(self, site: str) -> Request:
+        queue = self._queues[site]
+        request = heapq.heappop(queue)[-1]
+        if not queue:
+            del self._queues[site]
+        self._size -= 1
+        return request
 
     def next_request(self) -> Request | None:
         """Pop the next request, or ``None`` if the queue is empty."""
-        return heapq.heappop(self._heap)[-1] if self._heap else None
+        if not self._queues:
+            return None
+        return self._pop(min(self._queues, key=lambda site: self._queues[site][0][:2]))
+
+    def next_ready(self, wait_for: Callable[[Request], float]) -> tuple[Request | None, float | None]:
+        """Pop the best request whose site may be contacted now.
+
+        ``wait_for(request)`` gives the seconds before ``request`` could start
+        (zero or less: now). It is asked about the first request of each site.
+        Returns ``(request, None)``; ``(None, seconds)`` when every site must
+        wait, ``seconds`` being the shortest wait; ``(None, None)`` when the
+        queue is empty.
+        """
+        best: str | None = None
+        soonest: float | None = None
+        for site, queue in self._queues.items():
+            wait = wait_for(queue[0][-1])
+            if wait <= 0:
+                if best is None or queue[0][:2] < self._queues[best][0][:2]:
+                    best = site
+            elif soonest is None or wait < soonest:
+                soonest = wait
+        if best is not None:
+            return self._pop(best), None
+        return None, soonest
 
     def __len__(self) -> int:
-        return len(self._heap)
+        return self._size

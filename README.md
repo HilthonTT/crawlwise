@@ -303,6 +303,11 @@ request is a duplicate, too deep, off-domain or over the page budget. Retries do
 `max_pages`, and `dont_filter=True` skips the duplicate check. `pending()` lists the queued
 requests without removing them, and `restore()` loads a saved queue.
 
+Requests are queued per site (`host[:port]`). `next_ready(wait_for)` pops the best request whose
+site may be contacted now, skipping sites that must still wait; the engine uses it with the
+middlewares' `ready_in`, so a slow or rate-limited site never ties up every worker while
+requests to other sites wait.
+
 ## Fetchers
 
 All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `await close()`.
@@ -334,6 +339,11 @@ Middlewares wrap each fetch. Subclass `BaseMiddleware` and override any of three
 | `process_exception(request, exc)`     | `None`, or a `Request` to retry                                           |
 | `close()`                             | nothing; called once when the crawl ends, to release connections or files |
 
+A middleware that holds requests back can also override three synchronous scheduling hooks:
+`ready_in(request)` (seconds before it would let the request through without waiting), `claim(request)`
+(the engine has taken it from the queue) and `release(request)` (the engine is done with it). The
+engine prefers requests that need not wait, so workers stay busy elsewhere.
+
 Built in:
 
 - **`DefaultHeadersMiddleware(user_agent=None, rotate=False)`**: fills in `User-Agent`, `Accept`
@@ -355,7 +365,8 @@ Built in:
 - **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
-  the host's `site_delays` entry, and waits out any `Retry-After`.
+  the host's `site_delays` entry, and waits out any `Retry-After`. While a host must wait, workers
+  serve other hosts instead of queueing behind it.
 - **`RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)`**: retries `408`, `429`,
   `500`, `502`, `503`, `504`, `522`, `524` and network errors, at a slightly lower priority, after
   an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is
@@ -365,7 +376,10 @@ Built in:
 
 Each item passes through the pipelines in order. Subclass `Pipeline` and override `open()`,
 `process_item(item)` (return the item, or `None` to drop it) and `close()`, which runs even when
-the crawl fails.
+the crawl fails. In a resumable crawl (`job_dir`), `resumed` is `True` when the run continues an
+earlier one, and what `get_state()` returns is saved with the job and handed back to
+`set_state()` before `open()`: `JsonLinesPipeline` then appends to its file instead of
+starting it again, and `DedupePipeline` remembers what it saw before the stop.
 
 ```python
 from otakrawl.pipelines import CleanTextPipeline, DedupePipeline, JsonLinesPipeline, Pipeline

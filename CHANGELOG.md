@@ -32,6 +32,17 @@ All notable changes to otakrawl are listed here. The format follows
 - `BaseMiddleware.close()`, called once when a crawl ends to release connections or files.
 - `map_site(user_agent=..., obey_robots=..., delay=...)`.
 
+### Fixed
+
+- Resuming a crawl no longer wipes the earlier output: `JsonLinesPipeline` appends when the run
+  continues a saved job, and `DedupePipeline` keeps what it saw. Pipelines get `resumed`,
+  `get_state()` and `set_state()` for this, and the state is saved in the job folder.
+- A slow or throttled site no longer holds up the others. The scheduler keeps one queue per site
+  and the engine skips sites that must still wait, through the new middleware hooks `ready_in`,
+  `claim` and `release`. Before, every worker could end up waiting on one site's delay while
+  requests to idle sites sat in the queue.
+- A damaged `state.json` in a job folder raises a `ValueError` that says so.
+
 ### Changed
 
 - The project is renamed from crawlwise to **otakrawl**: install `otakrawl`, import `otakrawl`,

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 from ..core.models import Item
 from .base import Pipeline
 
 
 class DedupePipeline(Pipeline):
-    """Drop items whose chosen fields (or whole content) were already seen."""
+    """Drop items whose chosen fields (or whole content) were already seen.
+
+    In a resumable crawl, what was seen before the stop is kept with the job.
+    """
 
     def __init__(self, keys: list[str] | None = None) -> None:
         self.keys = list(keys) if keys else None
@@ -21,3 +25,9 @@ class DedupePipeline(Pipeline):
             return None
         self.seen.add(digest)
         return item
+
+    def get_state(self) -> list[str]:
+        return sorted(self.seen)
+
+    def set_state(self, state: Any) -> None:
+        self.seen.update(state or ())

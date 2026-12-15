@@ -9,7 +9,11 @@ from .base import Pipeline
 
 
 class JsonLinesPipeline(Pipeline):
-    """Write one JSON object per line. Lines are flushed as written, so a crash keeps them."""
+    """Write one JSON object per line. Lines are flushed as written, so a crash keeps them.
+
+    The file is started afresh, except when a resumable crawl continues: then
+    new lines are appended to those of the earlier run.
+    """
 
     def __init__(self, path: str | Path = "output.jsonl") -> None:
         self.path = Path(path)
@@ -17,7 +21,7 @@ class JsonLinesPipeline(Pipeline):
 
     async def open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = self.path.open("w", encoding="utf-8", buffering=1)
+        self._fh = self.path.open("a" if self.resumed else "w", encoding="utf-8", buffering=1)
 
     async def process_item(self, item: Item) -> Item:
         if self._fh is None:

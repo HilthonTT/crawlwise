@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -37,6 +38,9 @@ class AutoThrottleMiddleware(BaseMiddleware):
     (2xx) responses may lower it: error pages come back fast and say nothing
     about the server's load. A ``Retry-After`` header holds back every request
     to that host until it has passed.
+
+    It also tells the engine (through :meth:`ready_in`) how long a request would
+    wait, so that a worker serves another host meanwhile rather than queue here.
     """
 
     def __init__(
@@ -53,6 +57,9 @@ class AutoThrottleMiddleware(BaseMiddleware):
         self._delay: dict[str, float] = {}
         self._next_time: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # Requests the engine has taken but that have not reached process_request yet.
+        self._claims: dict[int, str] = {}
+        self._claimed: Counter[str] = Counter()
 
     def delay_for(self, url: str) -> float:
         """Current delay for the host of ``url``."""
@@ -63,7 +70,32 @@ class AutoThrottleMiddleware(BaseMiddleware):
         """Seconds until the next request to this host may start (negative = now)."""
         return self._next_time.get(url_host(url), 0.0) - asyncio.get_running_loop().time()
 
+    def ready_in(self, request: Request) -> float:
+        site = url_host(request.url)
+        wait = self.next_slot_in(request.url)
+        lock = self._locks.get(site)
+        if self._claimed[site] or (lock is not None and lock.locked()):
+            # Another request to this host is about to take the next slot: this one comes after it.
+            wait = max(wait, 0.0) + self.delay_for(request.url)
+        return wait
+
+    def claim(self, request: Request) -> None:
+        site = url_host(request.url)
+        self._claims[id(request)] = site
+        self._claimed[site] += 1
+
+    def release(self, request: Request) -> None:
+        self._unclaim(request)
+
+    def _unclaim(self, request: Request) -> None:
+        site = self._claims.pop(id(request), None)
+        if site is not None:
+            self._claimed[site] -= 1
+            if self._claimed[site] <= 0:
+                del self._claimed[site]
+
     async def process_request(self, request: Request) -> None:
+        self._unclaim(request)
         site = url_host(request.url)
         async with self._locks.setdefault(site, asyncio.Lock()):
             loop = asyncio.get_running_loop()
