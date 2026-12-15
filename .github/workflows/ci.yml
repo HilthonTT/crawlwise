@@ -59,7 +59,8 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install -e ".[dev]"
-      - run: pytest -m "not network" --cov --cov-report=term --cov-report=xml
+      # Below 85% fails the job: coverage only goes one way.
+      - run: pytest -m "not network" --cov --cov-fail-under=85 --cov-report=term --cov-report=xml
       - name: Coverage summary
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         shell: bash

@@ -242,3 +242,168 @@ def test_skipped_responses_are_counted_not_errors() -> None:
 def test_http2_without_h2_explains_the_extra() -> None:
     with pytest.raises(ImportError, match=r"otakrawl\[http2\]"):
         HttpFetcher(http2=True)
+
+
+# --- AutoThrottle: Retry-After, backing off, adapting ---------------------------------------
+
+
+def test_retry_after_reads_seconds_and_dates() -> None:
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    from otakrawl.downloader.middlewares.throttle import retry_after_seconds
+
+    assert retry_after_seconds({"Retry-After": "120"}) == 120.0
+    assert retry_after_seconds({"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}) == 0.0  # past
+    soon = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60), usegmt=True)
+    assert 50 < (retry_after_seconds({"Retry-After": soon}) or 0) <= 60
+    assert retry_after_seconds({"Retry-After": "soon"}) is None
+    assert retry_after_seconds({}) is None
+
+
+def test_429_doubles_the_delay_and_retry_after_holds_the_host() -> None:
+    async def go() -> tuple[float, float, float]:
+        mw = AutoThrottleMiddleware(start_delay=1.0, max_delay=3.0)
+        req = Request("https://a.test/")
+        await mw.process_response(req, Response(req.url, 429, {}, b"", req))
+        first = mw.delay_for(req.url)
+        await mw.process_response(req, Response(req.url, 503, {"Retry-After": "10"}, b"", req))
+        return first, mw.delay_for(req.url), mw.next_slot_in(req.url)
+
+    first, second, wait = asyncio.run(go())
+    assert (first, second) == (2.0, 3.0)  # doubled, then capped at max_delay
+    assert wait > 9
+
+
+def test_only_a_success_lowers_the_delay() -> None:
+    async def go() -> tuple[float, float, float]:
+        mw = AutoThrottleMiddleware(start_delay=2.0, min_delay=0.25)
+        req = Request("https://a.test/")
+        await mw.process_response(req, Response(req.url, 404, {}, b"", req, elapsed=0.1))
+        after_404 = mw.delay_for(req.url)
+        await mw.process_response(req, Response(req.url, 200, {}, b"", req, elapsed=0.1))
+        after_200 = mw.delay_for(req.url)
+        await mw.process_response(req, Response(req.url, 500, {}, b"", req, elapsed=9.0))
+        return after_404, after_200, mw.delay_for(req.url)
+
+    after_404, after_200, after_slow_500 = asyncio.run(go())
+    assert after_404 == 2.0  # a fast error says nothing about the server's load
+    assert after_200 == pytest.approx(1.05)  # halfway toward the latency
+    assert after_slow_500 > after_200  # a slow answer may raise it, whatever its status
+
+
+def test_throttle_tells_the_engine_how_long_to_wait() -> None:
+    async def go() -> tuple[float, float, float]:
+        mw = AutoThrottleMiddleware(start_delay=1.0)
+        a, b = Request("https://a.test/1"), Request("https://a.test/2")
+        fresh = mw.ready_in(a)
+        mw.claim(a)
+        behind_claim = mw.ready_in(b)  # a is about to take the next slot
+        await mw.process_request(a)
+        mw.release(a)
+        return fresh, behind_claim, mw.ready_in(b)
+
+    fresh, behind_claim, after = asyncio.run(go())
+    assert fresh <= 0 and behind_claim >= 1.0 and 0.5 < after <= 1.2
+
+
+# --- BrowserFetcher, with Playwright faked --------------------------------------------------
+
+
+class FakePage:
+    def __init__(self) -> None:
+        self.url = ""
+        self.routes: list[str] = []
+        self.headers: dict[str, str] = {}
+        self.closed = False
+
+    async def route(self, pattern: str, handler: Any) -> None:
+        self.routes.append(pattern)
+
+    async def set_extra_http_headers(self, headers: dict[str, str]) -> None:
+        self.headers = headers
+
+    async def goto(self, url: str, wait_until: str) -> Any:
+        self.url = url + "#rendered"
+
+        class Reply:
+            status = 201
+            headers = {"Content-Type": "text/html; charset=shift_jis", "x-served-by": "edge"}
+
+        return Reply()
+
+    async def wait_for_load_state(self, state: str, timeout: int) -> None:
+        raise TimeoutError("still busy")  # live pages never go idle: the fetcher carries on
+
+    async def wait_for_selector(self, selector: str, timeout: int) -> None:
+        pass
+
+    async def content(self) -> str:
+        return "<html><body><p>ナルト</p></body></html>"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def browser_with(page: FakePage, **kwargs: Any) -> Any:
+    from otakrawl.downloader import BrowserFetcher
+
+    class Closable:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def new_page(self) -> FakePage:
+            return page
+
+        async def close(self) -> None:
+            self.closed = True
+
+        async def stop(self) -> None:
+            self.closed = True
+
+    fetcher = BrowserFetcher(**kwargs)
+    fetcher._context, fetcher._browser, fetcher._pw = Closable(), Closable(), Closable()
+    return fetcher
+
+
+def test_browser_fetcher_renders_a_page() -> None:
+    page = FakePage()
+    fetcher = browser_with(page, wait_selector="p")
+
+    async def go() -> Response:
+        response = await fetcher.fetch(Request("https://site.example/", headers={"X-Test": "1"}))
+        await fetcher.close()
+        return response
+
+    response = asyncio.run(go())
+    assert response.status == 201 and response.url == "https://site.example/#rendered"
+    assert response.header("content-type") == "text/html; charset=utf-8"  # the DOM, re-encoded
+    assert response.header("x-served-by") == "edge"
+    assert "ナルト" in response.text
+    assert page.routes == ["**/*"] and page.headers == {"X-Test": "1"} and page.closed
+    assert fetcher._context is None and fetcher._pw is None
+
+
+def test_browser_fetcher_refuses_post_and_reports_close_errors() -> None:
+    fetcher = browser_with(FakePage())
+    with pytest.raises(ValueError, match="only supports GET"):
+        asyncio.run(fetcher.fetch(Request("https://site.example/", method="POST")))
+
+    class Broken:
+        async def close(self) -> None:
+            raise RuntimeError("gone")
+
+    fetcher._context = Broken()
+    with pytest.raises(RuntimeError, match="gone"):
+        asyncio.run(fetcher.close())
+    assert fetcher._browser is None  # every part was still let go
+
+
+def test_browser_fetcher_without_playwright(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from otakrawl.downloader import BrowserFetcher
+
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+    with pytest.raises(ImportError, match="otakrawl\\[browser\\]"):
+        asyncio.run(BrowserFetcher().fetch(Request("https://site.example/")))

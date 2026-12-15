@@ -99,10 +99,17 @@ def _engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
     return {"cache_dir": args.cache} if getattr(args, "cache", None) else {}
 
 
+def _print_stats(args: argparse.Namespace, engine: Engine) -> None:
+    """With --stats, the engine's counters as one JSON object on stderr."""
+    if getattr(args, "stats", False):
+        print(json.dumps(dict(sorted(engine.stats.items()))), file=sys.stderr)
+
+
 def _cmd_markdown(args: argparse.Namespace) -> Outcome:
     spider = _PageSpider(args.url, only_main=not args.full_page)
     engine = Engine(spider, max_depth=0, concurrency=1, **_engine_kwargs(args))
     items = asyncio.run(engine.run())
+    _print_stats(args, engine)
     if not items:
         return Outcome.failed(f"could not fetch {args.url}: {_why_empty(engine.stats)}")
     return Outcome(items[0]["markdown"])
@@ -128,6 +135,7 @@ def _crawl(args: argparse.Namespace, spider: Spider, nothing: str, hint_404: str
     """Run one spider; its items as JSON Lines, or why there were none."""
     engine = Engine(spider, **_engine_kwargs(args))
     items = asyncio.run(engine.run())
+    _print_stats(args, engine)
     if items:
         return Outcome(_jsonl(items))
     reason = _why_empty(engine.stats)
@@ -192,6 +200,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache",
         metavar="DIR",
         help="keep responses in DIR for 24 hours and replay them instead of fetching again",
+    )
+    parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="print the crawl's counters as JSON to stderr at the end (not for anime lookup)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

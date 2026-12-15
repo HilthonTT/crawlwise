@@ -1,0 +1,80 @@
+# Downloader
+
+## Scheduler
+
+`Scheduler(max_depth=3, allowed_domains=None, max_pages=None)` is a priority queue: higher
+`priority` first, first-in first-out among equals. `enqueue(request)` returns `False` when the
+request is a duplicate, too deep, off-domain or over the page budget. Retries do not count against
+`max_pages`, and `dont_filter=True` skips the duplicate check. `pending()` lists the queued
+requests without removing them, and `restore()` loads a saved queue.
+
+Requests are queued per site (`host[:port]`). `next_ready(wait_for)` pops the best request whose
+site may be contacted now, skipping sites that must still wait; the engine uses it with the
+middlewares' `ready_in`, so a slow or rate-limited site never ties up every worker while
+requests to other sites wait.
+
+## Fetchers
+
+All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `await close()`.
+
+- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES)`**:
+  a pooled `httpx.AsyncClient`. Fast, no JavaScript. Bodies are streamed, so a response over
+  `max_body_size`, or of a media type outside `allowed_types` (shell patterns; by default text,
+  HTML, JSON and XML), is dropped before it is downloaded and raises `ResponseSkipped`. Pass
+  `allowed_types=None` to download images or archives, and `max_body_size=None` to lift the cap.
+  `http2=True` needs `otakrawl[http2]`. The engine counts skipped responses as
+  `skipped_too_large` or `skipped_content_type` in its stats, not as errors.
+- **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000)`**:
+  renders pages in headless Chromium through Playwright. Images, media and fonts are skipped by
+  default; `wait_selector` waits for an element before the page counts as ready.
+- **`FetcherRouter(http=None, browser=None, auto_escalate=True)`**: sends each request to the
+  fetcher named in `request.fetcher`. A GET whose HTTP response is a `403`/`503` or a near-empty
+  JavaScript shell is fetched again in the browser, and `request.meta["escalated"]` is set. A
+  `429` is never escalated: the polite answer is to slow down. The browser starts only when first
+  needed; if Playwright is not installed, escalation turns itself off.
+
+## Downloader middlewares
+
+Middlewares wrap each fetch. Subclass `BaseMiddleware` and override any of three hooks:
+
+| Hook                                  | Return                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------- |
+| `process_request(request)`            | `None` to go on, or a `Response` to skip the fetch                        |
+| `process_response(request, response)` | the `Response`, or a `Request` to schedule instead                        |
+| `process_exception(request, exc)`     | `None`, or a `Request` to retry                                           |
+| `close()`                             | nothing; called once when the crawl ends, to release connections or files |
+
+A middleware that holds requests back can also override three synchronous scheduling hooks:
+`ready_in(request)` (seconds before it would let the request through without waiting), `claim(request)`
+(the engine has taken it from the queue) and `release(request)` (the engine is done with it). The
+engine prefers requests that need not wait, so workers stay busy elsewhere.
+
+Built in:
+
+- **`DefaultHeadersMiddleware(user_agent=None, rotate=False)`**: fills in `User-Agent`, `Accept`
+  and `Accept-Language` unless the request set them. With no `user_agent` it sends
+  `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
+  owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
+  a common browser identity per request instead; use it only where the site allows it.
+- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0)`**: downloads each site's `robots.txt`
+  once, with the crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
+  `meta["robots_blocked"] = True`, without contacting the site. `Content-Signal` lines (such as
+  `ai-train=no`) end up in `meta["content_signal"]`. As RFC 9309 asks, a `robots.txt` answering
+  `4xx` means no rules, while a `5xx`, a `429` or a network error disallows the whole site
+  (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
+  `unreachable_retry` seconds later.
+- **`HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None, vary=(), cache_private=False)`**:
+  keeps `2xx` responses on disk, keyed by method, canonical URL and body, and answers repeats
+  from there with `meta["cached"] = True`. `vary=["accept-language"]` adds those request headers
+  to the key. Requests with an `Authorization` or `Cookie` header are not cached unless
+  `cache_private=True`. Meant for developing spiders; off unless you add it or pass `cache_dir` to
+  the engine. For `vary` or `cache_private`, put your own instance first in `middlewares`.
+- **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
+  spaces requests to the same host, however many workers run, while different hosts go in
+  parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
+  the host's `site_delays` entry, and waits out any `Retry-After`. While a host must wait, workers
+  serve other hosts instead of queueing behind it.
+- **`RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)`**: retries `408`, `429`,
+  `500`, `502`, `503`, `504`, `522`, `524` and network errors, at a slightly lower priority, after
+  an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is
+  in `meta["retry_times"]`.

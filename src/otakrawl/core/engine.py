@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import logging
 import sys
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -62,6 +63,9 @@ class Engine:
         cache_dir: Keep responses in this folder and replay them on later runs
             (:class:`~otakrawl.downloader.middlewares.HttpCacheMiddleware`, 24 h).
             Added in front of ``middlewares`` when those are given too.
+        progress_interval: Seconds between two INFO log lines on the crawl's
+            progress (pages, rate, items, queue); ``None`` for none. The same
+            numbers are available any time from :meth:`progress`.
     """
 
     def __init__(
@@ -78,6 +82,7 @@ class Engine:
         keep_items: bool = True,
         job_dir: str | Path | None = None,
         cache_dir: str | Path | None = None,
+        progress_interval: float | None = 60.0,
     ) -> None:
         self.spider = spider
         settings = {
@@ -113,6 +118,7 @@ class Engine:
         self.pipelines = pipelines or []
         self.fetcher = fetcher or FetcherRouter()
         self.keep_items = keep_items
+        self.progress_interval = progress_interval
         self.job = JobState(job_dir, spider) if job_dir is not None else None
         self.stats: Counter[str] = Counter()
         self.items: list[Item] = []
@@ -136,6 +142,7 @@ class Engine:
         self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
         started = finished = False
+        reporter: asyncio.Task[None] | None = None
         try:
             # Before the pipelines open: they need to know whether to continue their output.
             resumed = self._resume()
@@ -146,6 +153,8 @@ class Engine:
                 for req in self.spider.start_requests():
                     self.scheduler.enqueue(req)
             started = True
+            if self.progress_interval:
+                reporter = asyncio.create_task(self._report(self.progress_interval))
             workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
             try:
                 await asyncio.gather(*workers)
@@ -154,6 +163,8 @@ class Engine:
                     w.cancel()
             finished = True
         finally:
+            if reporter is not None:  # first: no progress line after the crawl is over
+                reporter.cancel()
             await self._shutdown(opened, started, finished)
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
         return self.items
@@ -260,6 +271,36 @@ class Engine:
         if error is not None:
             raise error
 
+    def progress(self) -> dict[str, int]:
+        """Where the crawl stands now: pages, items, queued, in flight, retries waiting, errors."""
+        return {
+            "pages": self.stats["pages"],
+            "items": self.stats["items"],
+            "queued": len(self.scheduler),
+            "in_flight": len(self._in_flight),
+            "retries_waiting": len(self._delayed),
+            "errors": self.stats["errors"],
+        }
+
+    async def _report(self, interval: float) -> None:
+        """Log one progress line every ``interval`` seconds until cancelled."""
+        last_pages, last_time = 0, time.monotonic()
+        while True:
+            await asyncio.sleep(interval)
+            now, p = time.monotonic(), self.progress()
+            per_minute = (p["pages"] - last_pages) / max(now - last_time, 1e-9) * 60
+            last_pages, last_time = p["pages"], now
+            log.info(
+                "%s: %d pages (%.0f/min), %d items, %d queued, %d in flight, %d errors",
+                self.spider.name,
+                p["pages"],
+                per_minute,
+                p["items"],
+                p["queued"],
+                p["in_flight"],
+                p["errors"],
+            )
+
     def _ready_in(self, request: Request) -> float:
         """Seconds before the middlewares would let ``request`` through without waiting."""
         return max((mw.ready_in(request) for mw in self.middlewares), default=0.0)
@@ -323,7 +364,11 @@ class Engine:
                     if retry is not None:
                         await self._reschedule(retry, reason=repr(exc))
                         return
-                raise
+                if request.errback is None or isinstance(exc, ResponseSkipped):
+                    raise
+                self.stats["errors"] += 1
+                await self._run_callback(request.errback, exc)
+                return
             self.stats["pages"] += 1
         elif request.meta.get("cached"):
             self.stats["cached"] += 1
@@ -335,7 +380,14 @@ class Engine:
                 await self._reschedule(result, reason=f"status {response.status}")
                 return
             response = result
-        if response.status >= 400:
+        # A robots.txt block is otakrawl's own answer, not the site's: never a page to parse.
+        blocked = request.meta.get("robots_blocked") or request.meta.get("robots_unreachable")
+        handled = (
+            frozenset()
+            if blocked
+            else self.spider.handle_statuses | set(request.meta.get("handle_statuses", ()))
+        )
+        if response.status >= 400 and response.status not in handled:
             if request.meta.get("robots_unreachable"):
                 key = "robots_unreachable"
             elif request.meta.get("robots_blocked"):
@@ -343,9 +395,14 @@ class Engine:
             else:
                 key = f"status_{response.status}"
             self.stats[key] += 1
+            if request.errback is not None:
+                await self._run_callback(request.errback, response)
             return
-        callback = request.callback or self.spider.parse
-        async for output in self._iterate(callback(response)):
+        await self._run_callback(request.callback or self.spider.parse, response)
+
+    async def _run_callback(self, callback: Callable[..., Any], arg: Any) -> None:
+        """Run a callback or errback and handle everything it yields or returns."""
+        async for output in self._iterate(callback(arg)):
             await self._handle_output(output)
 
     async def _enqueue(self, request: Request) -> bool:
@@ -419,7 +476,13 @@ class Engine:
             return
         item = output if isinstance(output, Item) else Item(output)
         for p in self.pipelines:
-            processed = await p.process_item(item)
+            try:
+                processed = await p.process_item(item)
+            except Exception:
+                # One bad item must not cost the rest of the page (CancelledError is not caught).
+                self.stats["pipeline_errors"] += 1
+                log.exception("Pipeline %r failed on %s", p, item.get("url", "an item"))
+                return
             if processed is None:
                 self.stats["dropped"] += 1
                 return

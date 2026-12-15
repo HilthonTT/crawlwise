@@ -381,3 +381,235 @@ def test_scheduler_serves_the_best_ready_site() -> None:
     assert len(sched) == 2
     assert sched.next_request() is not None and sched.next_request() is not None
     assert sched.next_ready(wait_for) == (None, None) and len(sched) == 0
+
+
+def test_a_handled_404_reaches_the_callback() -> None:
+    class Lenient(Pages):
+        handle_statuses = frozenset({404})
+
+    items, _ = run_spider(Lenient(), FakeFetcher(lambda r: html_reply("gone", 404)))
+    assert len(items) == 6
+
+
+def test_errback_gets_the_last_failed_response() -> None:
+    from otakrawl.downloader import RetryMiddleware
+
+    seen: list[int] = []
+
+    class Failing(Spider):
+        name = "failing"
+
+        def start_requests(self) -> Any:
+            yield Request("https://site.example/x", errback=self.failed)
+
+        def failed(self, failure: Any) -> Any:
+            seen.append(failure.status)
+            yield {"failed": True}
+
+    fetcher = FakeFetcher(lambda r: html_reply("down", 500))
+    items, engine = run_spider(Failing(), fetcher, middlewares=[RetryMiddleware(backoff=0)])
+    assert seen == [500] and items == [{"failed": True}]
+    assert engine.stats["retries"] == 2
+
+
+def test_errback_gets_a_failed_fetch() -> None:
+    errors: list[Exception] = []
+
+    def refuse(request: Any) -> Any:
+        raise httpx.ConnectError("refused")
+
+    class Failing(Spider):
+        name = "failing"
+
+        def start_requests(self) -> Any:
+            yield Request("https://site.example/x", errback=self.failed)
+
+        def failed(self, failure: Any) -> None:
+            errors.append(failure)
+
+    _, engine = run_spider(Failing(), FakeFetcher(refuse))
+    assert len(errors) == 1 and isinstance(errors[0], httpx.ConnectError)
+    assert engine.stats["errors"] == 1
+
+
+def test_a_robots_block_is_never_handed_to_the_callback() -> None:
+    from otakrawl.core import Response
+    from otakrawl.downloader import BaseMiddleware
+
+    class Blocks(BaseMiddleware):
+        async def process_request(self, request: Request) -> Response | None:
+            request.meta["robots_blocked"] = True
+            return Response(request.url, 403, {}, b"", request)
+
+    class Lenient(Pages):
+        handle_statuses = frozenset({403})
+
+    failures: list[Any] = []
+    spider = Lenient()
+    spider.start_requests = lambda: iter([Request("https://site.example/0", errback=failures.append)])  # type: ignore[method-assign]
+    items, engine = run_spider(spider, FakeFetcher(_page), middlewares=[Blocks()])
+    assert items == [] and engine.stats["robots_blocked"] == 1
+    assert [f.status for f in failures] == [403]
+
+
+def test_an_errback_survives_a_saved_job(tmp_path: Path) -> None:
+    from otakrawl.core.jobstate import JobState
+
+    class WithErrback(Pages):
+        def failed(self, failure: Any) -> None:
+            pass
+
+    spider = WithErrback()
+    state = JobState(tmp_path, spider)
+    state.save([Request("https://site.example/1", callback=spider.parse, errback=spider.failed)], set(), 1)
+    saved = state.load()
+    assert saved is not None and saved.requests[0].errback == spider.failed
+
+
+def test_a_failing_pipeline_drops_only_its_item() -> None:
+    from otakrawl.pipelines import Pipeline
+
+    class FailsOnFirst(Pipeline):
+        async def process_item(self, item: Any) -> Any:
+            if item["n"] == 0:
+                raise RuntimeError("boom")
+            return item
+
+    # Page 0's item fails, but the links it yields after that item are still followed.
+    items, engine = run_spider(Pages(), FakeFetcher(_page), pipelines=[FailsOnFirst()])
+    assert sorted(i["n"] for i in items) == [1, 2, 3, 4, 5]
+    assert engine.stats["pipeline_errors"] == 1 and engine.stats["errors"] == 0
+
+
+def test_json_lines_writes_in_batches_and_keeps_order(tmp_path: Path) -> None:
+    from otakrawl.pipelines import JsonLinesPipeline
+
+    out = tmp_path / "out.jsonl"
+
+    async def write() -> list[int]:
+        pipe = JsonLinesPipeline(out, flush_every=100, flush_interval=3600)
+        await pipe.open()
+        on_disk = []
+        for n in range(250):
+            await pipe.process_item(Item(n=n))
+            on_disk.append(len(out.read_text("utf-8").splitlines()))
+        await pipe.close()
+        return on_disk
+
+    on_disk = asyncio.run(write())
+    assert on_disk[98] == 0 and on_disk[99] == 100 and on_disk[249] == 200  # whole batches only
+    assert [json.loads(line)["n"] for line in out.read_text("utf-8").splitlines()] == list(range(250))
+
+
+def test_progress_is_logged_while_the_crawl_runs(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    class Slow(FakeFetcher):
+        async def fetch(self, request: Any) -> Any:
+            await asyncio.sleep(0.03)
+            return await super().fetch(request)
+
+    with caplog.at_level(logging.INFO, logger="otakrawl.core.engine"):
+        _, engine = run_spider(Pages(), Slow(_page), concurrency=1, progress_interval=0.05)
+    lines = [r.getMessage() for r in caplog.records]
+    finished = next(i for i, line in enumerate(lines) if line.startswith("Finished"))
+    progress = [i for i, line in enumerate(lines) if "/min)" in line]
+    assert progress and max(progress) < finished
+    assert engine.progress() == {
+        "pages": 6,
+        "items": 6,
+        "queued": 0,
+        "in_flight": 0,
+        "retries_waiting": 0,
+        "errors": 0,
+    }
+
+
+def test_http_cache_keys_vary_by_the_named_headers(tmp_path: Path) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    en = Request("https://site.example/a", headers={"Accept-Language": "en"})
+    ja = Request("https://site.example/a", headers={"accept-language": "ja"})
+    plain = HttpCacheMiddleware(tmp_path)
+    assert plain.path_for(en) == plain.path_for(ja) == plain.path_for(Request(en.url))  # keys unchanged
+    varied = HttpCacheMiddleware(tmp_path, vary=["Accept-Language"])
+    assert varied.path_for(en) != varied.path_for(ja)
+    assert varied.path_for(en) == varied.path_for(Request(en.url, headers={"ACCEPT-LANGUAGE": "en"}))
+
+
+def test_http_cache_leaves_logged_in_requests_alone(tmp_path: Path) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    class LoggedIn(Pages):
+        def start_requests(self) -> Any:
+            yield Request("https://site.example/9", headers={"Authorization": "Bearer x"})
+
+    run_spider(LoggedIn(), FakeFetcher(_page), cache_dir=tmp_path / "default")
+    assert not list((tmp_path / "default").rglob("*.json"))
+    cache = HttpCacheMiddleware(tmp_path / "private", cache_private=True)
+    run_spider(LoggedIn(), FakeFetcher(_page), middlewares=[cache])
+    assert len(list((tmp_path / "private").rglob("*.json"))) == 1
+
+
+# --- the default parse and the built-in pipelines ---------------------------------------------
+
+
+def test_default_parse_handles_html_json_and_other_types() -> None:
+    pages = {
+        "https://site.example/": html_reply(
+            "<title>Home</title><main><h1>Hi</h1><a href='/api'>api</a> <a href='/logo.png'>logo</a></main>"
+        ),
+        "https://site.example/api": (200, "application/json", {"ok": True}),
+        "https://site.example/logo.png": (200, "image/png", b"\x89PNG"),
+    }
+
+    class Site(Spider):
+        name = "site"
+        start_urls = ["https://site.example/"]
+
+    items, _ = run_spider(Site(), FakeFetcher(lambda r: pages[r.url]), max_depth=1)
+    by_url = {i["url"]: i for i in items}
+    assert by_url["https://site.example/"]["title"] == "Home"
+    assert by_url["https://site.example/"]["markdown"].startswith("# Hi")
+    assert by_url["https://site.example/api"]["data"] == {"ok": True}
+    assert by_url["https://site.example/logo.png"]["content_type"] == "image/png"
+
+
+def test_default_parse_keeps_broken_json_as_its_type() -> None:
+    class Api(Spider):
+        name = "api"
+        start_urls = ["https://site.example/api"]
+
+    items, _ = run_spider(Api(), FakeFetcher(lambda r: (200, "application/json", "{not json")))
+    assert items == [{"url": "https://site.example/api", "status": 200, "content_type": "application/json"}]
+
+
+def test_clean_text_and_dedupe_pipelines() -> None:
+    from otakrawl.pipelines import CleanTextPipeline, DedupePipeline
+
+    async def go() -> list[Any]:
+        clean, whole, by_url = CleanTextPipeline(), DedupePipeline(), DedupePipeline(keys=["url"])
+        cleaned = await clean.process_item(Item(title="  Frieren \n  Beyond ", n=1))
+        return [
+            cleaned,
+            await whole.process_item(Item(a=1, b=2)),
+            await whole.process_item(Item(b=2, a=1)),  # same content, other key order
+            await by_url.process_item(Item(url="u", x=1)),
+            await by_url.process_item(Item(url="u", x=2)),
+        ]
+
+    cleaned, first, repeat, url_first, url_repeat = asyncio.run(go())
+    assert cleaned == {"title": "Frieren Beyond", "n": 1}
+    assert first is not None and repeat is None
+    assert url_first is not None and url_repeat is None
+    restored = DedupePipeline()
+    restored.set_state(["abc"])
+    assert restored.get_state() == ["abc"]
+
+
+def test_json_lines_must_be_opened_first(tmp_path: Path) -> None:
+    from otakrawl.pipelines import JsonLinesPipeline
+
+    with pytest.raises(RuntimeError, match="open"):
+        asyncio.run(JsonLinesPipeline(tmp_path / "x.jsonl").process_item(Item(a=1)))
+    asyncio.run(JsonLinesPipeline(tmp_path / "x.jsonl").close())  # closing an unopened one is fine

@@ -48,7 +48,10 @@ def canonicalize_url(url: str) -> str:
 class Request:
     """A URL to fetch and the callback that will parse the result.
 
-    ``callback`` receives the :class:`Response`. ``fetcher`` selects the downloader:
+    ``callback`` receives the :class:`Response`. ``errback``, if set, receives what
+    ended the request instead: a :class:`Response` with an error status (after the
+    last retry, or a robots.txt block, flagged in ``meta``) or the exception of a
+    failed fetch. It may yield items and requests like a callback. ``fetcher`` selects the downloader:
     ``"http"`` (fast, no JavaScript) or ``"browser"`` (Playwright). ``meta`` carries
     data between callbacks.
     """
@@ -63,6 +66,7 @@ class Request:
     depth: int = 0
     dont_filter: bool = False
     fetcher: str = "http"
+    errback: Callable[..., Any] | None = None
 
     @classmethod
     def post_json(cls, url: str, payload: Any, **kwargs: Any) -> Request:
@@ -87,6 +91,7 @@ class Request:
         return Request(
             url=urljoin(self.url, href),
             callback=callback or self.callback,
+            errback=kwargs.pop("errback", self.errback),
             depth=self.depth + 1,
             fetcher=kwargs.pop("fetcher", self.fetcher),
             **kwargs,

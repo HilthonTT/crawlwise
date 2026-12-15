@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,21 +19,31 @@ log = logging.getLogger(__name__)
 STATE_VERSION = 1
 
 
+def _method_name(fn: Callable[..., Any] | None, spider: Spider) -> str | None:
+    """The name of ``fn``; ``ValueError`` if it is not a method of ``spider``."""
+    if fn is None:
+        return None
+    name = getattr(fn, "__name__", "")
+    if getattr(fn, "__self__", None) is not spider or getattr(spider, name, None) is None:
+        raise ValueError(name)
+    return name
+
+
 def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
     """A JSON-ready copy of ``request``, or ``None`` if it cannot be saved.
 
-    Only callbacks that are methods of ``spider`` can be saved (by name), and
-    ``meta`` must be JSON-serialisable.
+    Only callbacks and errbacks that are methods of ``spider`` can be saved
+    (by name), and ``meta`` must be JSON-serialisable.
     """
-    callback: str | None = None
-    if request.callback is not None:
-        name = getattr(request.callback, "__name__", "")
-        if getattr(request.callback, "__self__", None) is not spider or getattr(spider, name, None) is None:
-            return None
-        callback = name
+    try:
+        callback = _method_name(request.callback, spider)
+        errback = _method_name(request.errback, spider)
+    except ValueError:
+        return None
     data = {
         "url": request.url,
         "callback": callback,
+        "errback": errback,
         "method": request.method,
         "headers": request.headers,
         "body": base64.b64encode(request.body).decode("ascii") if request.body is not None else None,
@@ -53,9 +64,11 @@ def request_from_dict(data: dict[str, Any], spider: Spider) -> Request:
     """The inverse of :func:`request_to_dict`."""
     body = data.get("body")
     callback = data.get("callback")
+    errback = data.get("errback")  # absent in states saved before errbacks existed
     return Request(
         url=data["url"],
         callback=getattr(spider, callback) if callback else None,
+        errback=getattr(spider, errback) if errback else None,
         method=data.get("method", "GET"),
         headers=dict(data.get("headers") or {}),
         body=base64.b64decode(body) if body is not None else None,

@@ -8,6 +8,17 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Added
 
+- `Request(errback=...)`: called with the error response after the last retry, a robots.txt
+  block, or the exception of a failed fetch. Saved with resumable jobs like callbacks.
+- `Spider.handle_statuses` and `meta["handle_statuses"]`: error statuses whose responses still
+  go to the callback.
+- Progress reporting: `Engine(progress_interval=60.0)` logs a progress line while a crawl runs, and
+  `Engine.progress()` returns the same numbers. `--stats` on the command line prints the crawl's
+  counters to stderr.
+- `HttpCacheMiddleware(vary=...)`: request headers that are part of the cache key.
+- A documentation site (mkdocs, with an API reference from the docstrings), built on every pull
+  request and published to GitHub Pages; the `docs` extra installs what it needs.
+
 - Kitsu: `KitsuSpider` and `from_kitsu`, with MyAnimeList and AniList IDs from Kitsu's mappings.
   Kitsu's robots.txt disallows its API, so the spider needs `obey_robots=False` and `lookup`
   leaves it out.
@@ -34,6 +45,10 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Fixed
 
+- Markdown: blockquotes no longer keep the HTML source's indentation, which turned their later
+  lines into code blocks.
+- A pipeline that raises on an item now drops that item only (`pipeline_errors` in the stats);
+  before, the rest of the page's items and links were lost.
 - Resuming a crawl no longer wipes the earlier output: `JsonLinesPipeline` appends when the run
   continues a saved job, and `DedupePipeline` keeps what it saw. Pipelines get `resumed`,
   `get_state()` and `set_state()` for this, and the state is saved in the job folder.
@@ -45,6 +60,12 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Changed
 
+- The README is shortened to an introduction; the full guide moved to the documentation site.
+- `HttpCacheMiddleware` no longer caches requests that carry an `Authorization` or `Cookie`
+  header; pass `cache_private=True` for the old behaviour.
+- `JsonLinesPipeline` writes in batches from a worker thread (`flush_every`, `flush_interval`)
+  instead of writing and flushing each line on the event loop. Every line is on disk once the
+  crawl stops; a killed process can lose up to `flush_interval` seconds of lines.
 - The project is renamed from crawlwise to **otakrawl**: install `otakrawl`, import `otakrawl`,
   run `otakrawl`. `CrawlwiseError` is now `OtakrawlError`, and adaptive-selector fingerprints
   are stored in `.otakrawl_adaptive.json`.

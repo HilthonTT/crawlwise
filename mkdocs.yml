@@ -1,0 +1,49 @@
+site_name: otakrawl
+site_description: Async web-crawling framework for anime and manga sites, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.
+site_url: https://hilthontt.github.io/otakrawl/
+repo_url: https://github.com/HilthonTT/otakrawl
+repo_name: HilthonTT/otakrawl
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    primary: pink
+    accent: pink
+  features:
+    - content.code.copy
+    - navigation.sections
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: google
+            show_source: false
+            members_order: source
+            show_root_heading: true
+
+nav:
+  - Home: index.md
+  - Guide:
+      - Anime and manga: anime.md
+      - Command line: cli.md
+      - Parsing: parsing.md
+      - Mapping a site: mapping.md
+      - Spiders and crawls: crawling.md
+      - Downloader: downloader.md
+      - Item pipelines: pipelines.md
+      - Crawl politely: politeness.md
+  - API reference: api.md
+  - Development: development.md

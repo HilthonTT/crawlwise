@@ -182,3 +182,11 @@ def test_cache_option_reaches_every_engine(tmp_path: Path) -> None:
     args = cli.build_parser().parse_args(["--cache", str(tmp_path), "anime", "airing"])
     assert cli._engine_kwargs(args) == {"cache_dir": str(tmp_path)}
     assert cli._engine_kwargs(cli.build_parser().parse_args(["anime", "airing"])) == {}
+
+
+def test_stats_go_to_stderr(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    reply = {"data": {"Page": {"pageInfo": {"hasNextPage": False}, "airingSchedules": []}}}
+    use_fetcher(monkeypatch, FakeFetcher(lambda r: json_reply(reply)))
+    _, out, err = run_cli(capsys, "--stats", "anime", "airing")
+    stats = json.loads(err.splitlines()[0])
+    assert stats["pages"] == 1 and out == ""

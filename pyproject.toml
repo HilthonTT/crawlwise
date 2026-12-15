@@ -42,6 +42,10 @@ ai = ["anthropic>=2.20"]
 browser = ["playwright>=1.45"]
 http2 = ["httpx[http2]>=0.27"]
 all = ["otakrawl[ai,browser,http2]"]
+docs = [
+    "mkdocs-material>=9.5,<10",
+    "mkdocstrings[python]>=0.26,<2",
+]
 # Tools are pinned to a minor version: a new ruff or mypy release adds rules and checks,
 # which must not turn CI red on its own. Raise the pins deliberately, in their own change.
 dev = [

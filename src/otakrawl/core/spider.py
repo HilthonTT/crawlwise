@@ -26,6 +26,9 @@ class Spider:
             instead, picked per request. Off by default: use it only where a site allows it.
         site_delays: Minimum seconds between two requests to one host,
             e.g. ``{"api.jikan.moe": 1.2}``, to stay under a published rate limit.
+        handle_statuses: Error statuses (400 and up) whose responses still go to the
+            callback, e.g. ``frozenset({404})``. ``meta["handle_statuses"]`` adds more
+            for one request. Others go to the request's ``errback``, if it has one.
     """
 
     name: str = "spider"
@@ -36,6 +39,7 @@ class Spider:
     user_agent: str | None = None
     rotate_user_agents: bool = False
     site_delays: dict[str, float] = {}
+    handle_statuses: frozenset[int] = frozenset()
 
     def start_requests(self) -> Iterable[Request]:
         """Yield the first requests. Override for logins, POSTs or computed URLs."""

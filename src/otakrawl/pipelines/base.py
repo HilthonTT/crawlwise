@@ -21,7 +21,11 @@ class Pipeline:
         """Called once before the crawl starts."""
 
     async def process_item(self, item: Item) -> Item | None:
-        """Return the (possibly changed) item, or ``None`` to drop it."""
+        """Return the (possibly changed) item, or ``None`` to drop it.
+
+        An exception drops this item only: the engine counts it as
+        ``pipeline_errors``, logs it and goes on with the rest of the page.
+        """
         return item
 
     async def close(self) -> None:

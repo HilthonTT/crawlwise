@@ -169,5 +169,6 @@ def _render(el: HtmlElement, base: str, list_depth: int = 0) -> str:
         return _render_table(el)
     if tag == "blockquote":
         body = _inner(el, base, list_depth).strip()
-        return "\n\n" + "\n".join("> " + line for line in body.splitlines()) + "\n\n"
+        # Strip each line: indentation from the HTML source would make "> " + 4 spaces a code block.
+        return "\n\n" + "\n".join(("> " + line.strip()).rstrip() for line in body.splitlines()) + "\n\n"
     return _inner(el, base, list_depth)

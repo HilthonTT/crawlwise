@@ -112,3 +112,36 @@ def test_pruned_adaptive_search_finds_the_brute_force_best(store: Path) -> None:
     assert fp is not None
     brute = max(sel.root.iter(), key=lambda e: similarity(fp, e))
     assert found.get() == "294 eps" == " ".join(brute.text_content().split())
+
+
+def test_markdown_renders_lists_tables_and_inline_markup() -> None:
+    html = """<body><article>
+      <h2>Season <em>2</em></h2>
+      <p>Read <a href="/a">this</a>, <a href="javascript:void(0)">not this</a>
+         and <strong>bold</strong>, <b></b><i class="fa-x"></i><code>x = 1</code>.<br>Next line</p>
+      <ol start="3"><li>three<ul><li>nested</li></ul></li><li>four</li></ol>
+      <table><tr><th>Title</th><th>Score</th></tr><tr><td>A | B</td></tr></table>
+      <blockquote>Quoted
+      text</blockquote>
+      <pre>  keep
+    indent</pre>
+      <img src="/cover.jpg" alt="Cover"><img src="data:image/png;base64,AAAA" alt="inline">
+    </article></body>"""
+    md = to_markdown(html, base_url="https://site.example/post/")
+    assert "## Season *2*" in md
+    assert "[this](https://site.example/a)" in md and "not this" in md and "javascript" not in md
+    assert "**bold**" in md and "****" not in md and "`x = 1`" in md
+    assert "3. three\n  - nested\n4. four" in md
+    assert "| Title | Score |\n| --- | --- |\n| A \\| B |  |" in md
+    assert "> Quoted\n> text" in md
+    assert "```\n  keep\n    indent\n```" in md
+    assert "![Cover](https://site.example/cover.jpg)" in md and "inline" in md and "base64" not in md
+
+
+def test_markdown_drops_boilerplate_only_when_asked() -> None:
+    html = """<body><header>Site</header><div class="cookie-banner">Accept</div>
+      <p>Story</p><aside>Links</aside><footer>(c)</footer><script>x()</script><!-- note --></body>"""
+    main = to_markdown(html)
+    assert "Story" in main and not any(w in main for w in ("Site", "Accept", "Links", "(c)", "x()"))
+    whole = to_markdown(html, only_main=False)
+    assert all(w in whole for w in ("Site", "Accept", "Links", "(c)")) and "x()" not in whole
