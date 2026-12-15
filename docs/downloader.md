@@ -4,8 +4,8 @@
 
 `Scheduler(max_depth=3, allowed_domains=None, max_pages=None)` is a priority queue: higher
 `priority` first, first-in first-out among equals. `enqueue(request)` returns `False` when the
-request is a duplicate, too deep, off-domain or over the page budget. Retries do not count against
-`max_pages`, and `dont_filter=True` skips the duplicate check. `pending()` lists the queued
+request is a duplicate, too deep, off-domain or over the page budget. Retries and redirect hops do not count
+against `max_pages`, and `dont_filter=True` skips the duplicate check. `pending()` lists the queued
 requests without removing them, and `restore()` loads a saved queue.
 
 Requests are queued per site (`host[:port]`). `next_ready(wait_for)` pops the best request whose
@@ -17,8 +17,9 @@ requests to other sites wait.
 
 All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `await close()`.
 
-- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES)`**:
-  a pooled `httpx.AsyncClient`. Fast, no JavaScript. Bodies are streamed, so a response over
+- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES, follow_redirects=False)`**:
+  a pooled `httpx.AsyncClient`. Fast, no JavaScript. It returns redirects as they are, for
+  `RedirectMiddleware` to follow; pass `follow_redirects=True` to use it outside a crawl. Bodies are streamed, so a response over
   `max_body_size`, or of a media type outside `allowed_types` (shell patterns; by default text,
   HTML, JSON and XML), is dropped before it is downloaded and raises `ResponseSkipped`. Pass
   `allowed_types=None` to download images or archives, and `max_body_size=None` to lift the cap.
@@ -74,6 +75,15 @@ Built in:
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
   the host's `site_delays` entry, and waits out any `Retry-After`. While a host must wait, workers
   serve other hosts instead of queueing behind it.
+- **`RedirectMiddleware(max_redirects=20)`**: follows `301`, `302`, `303`, `307` and `308` one hop
+  at a time. Each hop is a new request that goes through the scheduler and every middleware, as a
+  link would: a redirect to another site (outside `allowed_domains`), to a path robots.txt
+  disallows or to a page already crawled is not followed, and is counted as `redirects_dropped`.
+  The new request keeps the callback, depth, priority and meta, with `meta["redirect_times"]` and
+  `meta["redirect_urls"]` added. `301` and `302` turn a POST into a GET, and `303` turns anything
+  but HEAD into one; `Authorization` and `Cookie` headers are dropped when a redirect leaves the
+  origin. Set `meta["dont_redirect"] = True` to get the `3xx` response in the callback instead.
+  Pages fetched in the browser follow their redirects inside Chromium, unchecked.
 - **`RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)`**: retries `408`, `429`,
   `500`, `502`, `503`, `504`, `522`, `524` and network errors, at a slightly lower priority, after
   an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is

@@ -613,3 +613,15 @@ def test_json_lines_must_be_opened_first(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="open"):
         asyncio.run(JsonLinesPipeline(tmp_path / "x.jsonl").process_item(Item(a=1)))
     asyncio.run(JsonLinesPipeline(tmp_path / "x.jsonl").close())  # closing an unopened one is fine
+
+
+def test_redirect_hops_are_filtered_but_not_counted_against_max_pages() -> None:
+    from otakrawl.core import Scheduler
+
+    scheduler = Scheduler(max_pages=1)
+    assert scheduler.enqueue(Request("https://site.example/old"))
+    hop = Request("https://site.example/new", meta={"redirect_times": 1})
+    assert scheduler.enqueue(hop)  # the page budget is spent, but this is the same page
+    assert scheduler.scheduled == 1
+    assert not scheduler.enqueue(Request("https://site.example/new", meta={"redirect_times": 1}))
+    assert not scheduler.enqueue(Request("https://site.example/other"))

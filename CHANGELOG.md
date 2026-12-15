@@ -45,6 +45,13 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Fixed
 
+- Redirects no longer get around `allowed_domains` or robots.txt. The HTTP fetcher followed them
+  inside the fetch, so a page that redirected to another site or to a disallowed path was fetched
+  and parsed. Now the new `RedirectMiddleware` (in the default stack) makes each hop a new
+  request, which goes through the scheduler and every middleware like a link: off-site, too deep
+  or already crawled targets are not followed (`redirects_dropped` in the stats), robots.txt is
+  checked, and the throttle times the host actually contacted. Hops do not count against
+  `max_pages`; `meta["redirect_urls"]` lists the URLs that led to a page.
 - Markdown: blockquotes no longer keep the HTML source's indentation, which turned their later
   lines into code blocks.
 - A pipeline that raises on an item now drops that item only (`pipeline_errors` in the stats);
@@ -60,6 +67,9 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Changed
 
+- `HttpFetcher` no longer follows redirects unless given `follow_redirects=True`. A custom
+  `middlewares` stack needs a `RedirectMiddleware` to follow them; without one, `3xx` responses
+  go to the callbacks.
 - The README is shortened to an introduction; the full guide moved to the documentation site.
 - `HttpCacheMiddleware` no longer caches requests that carry an `Authorization` or `Cookie`
   header; pass `cache_private=True` for the old behaviour.

@@ -31,8 +31,8 @@ class Scheduler:
     """Priority queue with depth, domain and page-budget limits.
 
     Higher ``Request.priority`` is served first; equal priorities are FIFO.
-    Retries (``meta["retry_times"] > 0``) do not count against ``max_pages``:
-    they are new attempts at a page already counted.
+    Retries (``meta["retry_times"] > 0``) and redirect hops (``meta["redirect_times"] > 0``)
+    do not count against ``max_pages``: they are new attempts at a page already counted.
 
     Requests are kept in one queue per site (``host[:port]``), so that
     :meth:`next_ready` can skip a site that must not be contacted yet and serve
@@ -63,15 +63,17 @@ class Scheduler:
     def enqueue(self, request: Request) -> bool:
         """Queue a request; return ``False`` if a limit or the duplicate filter rejects it."""
         is_retry = (request.meta.get("retry_times") or 0) > 0
-        if not is_retry and self.max_pages is not None and self.scheduled >= self.max_pages:
+        counted = not is_retry and not request.meta.get("redirect_times")
+        if counted and self.max_pages is not None and self.scheduled >= self.max_pages:
             return False
         if request.depth > self.max_depth or not self._domain_ok(request.url):
             return False
         # A retry has the fingerprint of the attempt that failed: the filter would drop it.
+        # A redirect hop has a new one, and must pass: a page already crawled is not fetched again.
         if not is_retry and not self.dupes.allow(request):
             return False
         self._push(request)
-        if not is_retry:
+        if counted:
             self.scheduled += 1
         return True
 

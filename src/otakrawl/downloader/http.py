@@ -42,6 +42,10 @@ class HttpFetcher(BaseFetcher):
         allowed_types: Media types to download, as shell-style patterns; others raise
             :class:`~otakrawl.exceptions.ResponseSkipped`. Defaults to :data:`TEXT_TYPES`;
             ``None`` downloads everything (images, archives...).
+        follow_redirects: Follow redirects inside the fetch. Off by default: in a crawl,
+            :class:`~otakrawl.downloader.middlewares.RedirectMiddleware` follows them one
+            hop at a time, so that robots.txt, ``allowed_domains`` and the duplicate
+            filter check every hop. Turn it on to use the fetcher on its own.
     """
 
     def __init__(
@@ -50,10 +54,11 @@ class HttpFetcher(BaseFetcher):
         http2: bool = False,
         max_body_size: int | None = MAX_BODY_SIZE,
         allowed_types: Iterable[str] | None = TEXT_TYPES,
+        follow_redirects: bool = False,
     ) -> None:
         if http2 and importlib.util.find_spec("h2") is None:
             raise ImportError('HttpFetcher(http2=True) needs the h2 package: pip install "otakrawl[http2]"')
-        self.client = httpx.AsyncClient(timeout=timeout, follow_redirects=True, http2=http2)
+        self.client = httpx.AsyncClient(timeout=timeout, follow_redirects=follow_redirects, http2=http2)
         self.max_body_size = max_body_size
         self.allowed_types = tuple(allowed_types) if allowed_types is not None else None
 

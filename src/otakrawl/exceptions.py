@@ -16,8 +16,9 @@ class SourceError(OtakrawlError):
 class ResponseSkipped(OtakrawlError):
     """A response was deliberately not downloaded in full.
 
-    ``reason`` is ``"too_large"`` (over the fetcher's ``max_body_size``) or
-    ``"content_type"`` (a media type the fetcher was told not to download).
+    ``reason`` is ``"too_large"`` (over the fetcher's ``max_body_size``),
+    ``"content_type"`` (a media type the fetcher was told not to download) or
+    ``"too_many_redirects"`` (over ``RedirectMiddleware.max_redirects`` hops).
     """
 
     def __init__(self, url: str, reason: str, detail: str = "") -> None:

@@ -18,6 +18,7 @@ from .downloader import (
     FetcherRouter,
     HttpCacheMiddleware,
     HttpFetcher,
+    RedirectMiddleware,
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "JsonLinesPipeline",
     "OtakrawlError",
     "Pipeline",
+    "RedirectMiddleware",
     "Request",
     "Response",
     "ResponseSkipped",

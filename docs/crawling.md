@@ -47,7 +47,7 @@ responses into `data`, and follows every link.
 | Class      | What it is                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Request`  | URL, `callback`, `errback`, `method`, `headers`, `body`, `meta` (data passed between callbacks), `priority`, `depth`, `dont_filter`, and `fetcher` (`"http"` or `"browser"`). `Request.post_json(url, payload)` builds a JSON POST for GraphQL and other APIs.                                                                                                                                    |
-| `Response` | `url` (after redirects), `status`, `headers`, `body`, the original `request` and `elapsed`. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
+| `Response` | `url`, `status`, `headers`, `body`, the `request` and `elapsed`. After a redirect, `request` is the last hop's, and `request.meta["redirect_urls"]` lists the URLs before it. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
 | `Item`     | A `dict` that also allows `item.title` access.                                                                                                                                                                                                                                                                                                                                         |
 
 Two requests are duplicates when their method, canonical URL (sorted query, lower-case host, no
@@ -57,7 +57,8 @@ fragment) and body are equal. `canonicalize_url()` is exported if you need the s
 
 `Engine(spider, ...)` runs one spider to the end. `await engine.run()` returns the items, and
 `crawl(spider, ...)` does the same from synchronous code. `engine.stats` counts pages, items,
-retries, errors, responses by status, and requests that robots.txt blocked.
+retries, redirects followed and dropped, errors, responses by status, and requests that robots.txt
+blocked.
 
 ```python
 from otakrawl.core import Engine

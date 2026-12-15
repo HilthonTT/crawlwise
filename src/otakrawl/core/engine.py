@@ -17,6 +17,7 @@ from ..downloader.middlewares import (
     BaseMiddleware,
     DefaultHeadersMiddleware,
     HttpCacheMiddleware,
+    RedirectMiddleware,
     RetryMiddleware,
     RobotsTxtMiddleware,
 )
@@ -41,9 +42,12 @@ class Engine:
         max_depth: Maximum link depth from the start requests.
         max_pages: Page budget (``None`` = unlimited).
         middlewares: Replaces the default stack. The default is
-            ``[HttpCache (if cache_dir), RobotsTxt (if obey_robots), DefaultHeaders, Retry, AutoThrottle]``.
-            AutoThrottle is last so that, in reverse order, it sees every response
-            (429s included) before Retry turns it into a new request.
+            ``[HttpCache (if cache_dir), RobotsTxt (if obey_robots), DefaultHeaders, Redirect,
+            Retry, AutoThrottle]``. AutoThrottle is last so that, in reverse order, it sees
+            every response (429s included) before Retry or Redirect turns it into a new
+            request. The fetcher does not follow redirects, so a stack without a
+            :class:`~otakrawl.downloader.middlewares.RedirectMiddleware` hands ``3xx``
+            responses to the callbacks.
         pipelines: Item pipelines, run in order.
         fetcher: Download router; defaults to HTTP with browser escalation.
         obey_robots: Check robots.txt before every request.
@@ -103,6 +107,7 @@ class Engine:
         if middlewares is None:
             middlewares = [
                 DefaultHeadersMiddleware(user_agent=spider.user_agent, rotate=spider.rotate_user_agents),
+                RedirectMiddleware(),
                 RetryMiddleware(),
                 AutoThrottleMiddleware(site_delays=spider.site_delays),
             ]
@@ -377,7 +382,10 @@ class Engine:
         for mw in reversed(self.middlewares[:ran]):
             result = await mw.process_response(request, response)
             if isinstance(result, Request):
-                await self._reschedule(result, reason=f"status {response.status}")
+                if (result.meta.get("redirect_times") or 0) > (request.meta.get("redirect_times") or 0):
+                    await self._follow_redirect(request, result, response.status)
+                else:
+                    await self._reschedule(result, reason=f"status {response.status}")
                 return
             response = result
         # A robots.txt block is otakrawl's own answer, not the site's: never a page to parse.
@@ -412,6 +420,20 @@ class Engine:
         async with self._wake:
             self._wake.notify()
         return True
+
+    async def _follow_redirect(self, request: Request, target: Request, status: int) -> None:
+        """Queue the next hop of a redirect; the scheduler checks it like any new request."""
+        if await self._enqueue(target):
+            self.stats["redirects"] += 1
+            log.debug("Redirected (%d) %s -> %s", status, request.url, target.url)
+        else:
+            # Off-site, too deep or already crawled: the page is not fetched (again).
+            self.stats["redirects_dropped"] += 1
+            log.info(
+                "Not following redirect from %s to %s: off-site, too deep or a duplicate",
+                request.url,
+                target.url,
+            )
 
     async def _reschedule(self, request: Request, reason: str) -> None:
         """Queue a retry, after ``meta["retry_delay"]`` seconds if the retry middleware set one."""
