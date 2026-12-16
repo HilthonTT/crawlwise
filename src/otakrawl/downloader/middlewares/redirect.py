@@ -17,6 +17,7 @@ _PER_ATTEMPT_META = (
     "robots_blocked",
     "robots_unreachable",
     "content_signal",
+    "crawl_delay",
 )
 
 #: Request headers that belong to the server they were meant for.

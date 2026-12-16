@@ -145,3 +145,46 @@ def test_markdown_drops_boilerplate_only_when_asked() -> None:
     assert "Story" in main and not any(w in main for w in ("Site", "Accept", "Links", "(c)", "x()"))
     whole = to_markdown(html, only_main=False)
     assert all(w in whole for w in ("Site", "Accept", "Links", "(c)")) and "x()" not in whole
+
+
+# --- <base href> ----------------------------------------------------------------------------
+
+_BASED = """<html><head><base href="/docs/v2/"></head>
+<body><main><p><a href="intro">Intro</a> <a href="/top">Top</a>
+<img src="logo.png" alt="logo"></p></main></body></html>"""
+
+
+def test_links_resolve_against_base_href() -> None:
+    sel = Selector(_BASED, url="https://site.example/page")
+    assert sel.base_url == "https://site.example/docs/v2/"
+    assert sel.links() == ["https://site.example/docs/v2/intro", "https://site.example/top"]
+    # A nested selector still sees the document's <base>.
+    assert sel.css("main")[0].links()[0] == "https://site.example/docs/v2/intro"
+
+
+def test_markdown_resolves_against_base_href() -> None:
+    md = to_markdown(_BASED, base_url="https://site.example/page")
+    assert "[Intro](https://site.example/docs/v2/intro)" in md
+    assert "(https://site.example/docs/v2/logo.png)" in md
+
+
+@pytest.mark.parametrize(
+    "head", ["", '<base target="_blank">', '<base href="javascript:alert(1)">', '<base href="  ">']
+)
+def test_without_a_usable_base_links_resolve_against_the_page(head: str) -> None:
+    html = f"<html><head>{head}</head><body><a href='intro'>x</a></body></html>"
+    assert Selector(html, url="https://site.example/a/page").links() == ["https://site.example/a/intro"]
+
+
+def test_response_follow_uses_base_href_for_html_only() -> None:
+    from otakrawl.core import Request, Response
+
+    def response(body: str, ctype: str) -> Response:
+        url = "https://site.example/a/page"
+        return Response(url, 200, {"Content-Type": ctype}, body.encode(), Request(url))
+
+    html = response(_BASED, "text/html")
+    assert html.follow("intro").url == "https://site.example/docs/v2/intro"
+    assert html.follow("https://other.example/x").url == "https://other.example/x"
+    api = response('{"next": "intro"}', "application/json")
+    assert api.follow("intro").url == "https://site.example/a/intro"

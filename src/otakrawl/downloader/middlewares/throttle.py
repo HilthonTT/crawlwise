@@ -34,7 +34,9 @@ class AutoThrottleMiddleware(BaseMiddleware):
     Requests to the same host are spaced by the host's delay however many
     workers run; different hosts are fetched in parallel. The delay moves
     halfway toward the observed latency after each response, doubles on 429/503,
-    and never drops below the host's entry in ``site_delays``. Only successful
+    and never drops below the host's entry in ``site_delays``, nor below the
+    ``Crawl-delay`` of its robots.txt (``meta["crawl_delay"]``, set by
+    :class:`RobotsTxtMiddleware`, which runs first). Only successful
     (2xx) responses may lower it: error pages come back fast and say nothing
     about the server's load. A ``Retry-After`` header holds back every request
     to that host until it has passed.
@@ -55,16 +57,22 @@ class AutoThrottleMiddleware(BaseMiddleware):
         self.max_delay = max_delay
         self.site_delays = {k.lower(): v for k, v in (site_delays or {}).items()}
         self._delay: dict[str, float] = {}
+        #: Crawl-delay each host's robots.txt asks for, as last seen.
+        self._robots_delay: dict[str, float] = {}
         self._next_time: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         # Requests the engine has taken but that have not reached process_request yet.
         self._claims: dict[int, str] = {}
         self._claimed: Counter[str] = Counter()
 
+    def floor_for(self, url: str) -> float:
+        """Shortest delay the host of ``url`` asked for: ``site_delays`` or its robots.txt."""
+        site = url_host(url)
+        return max(self.site_delays.get(site, 0.0), self._robots_delay.get(site, 0.0))
+
     def delay_for(self, url: str) -> float:
         """Current delay for the host of ``url``."""
-        site = url_host(url)
-        return max(self._delay.get(site, self.start_delay), self.site_delays.get(site, 0.0))
+        return max(self._delay.get(url_host(url), self.start_delay), self.floor_for(url))
 
     def next_slot_in(self, url: str) -> float:
         """Seconds until the next request to this host may start (negative = now)."""
@@ -97,15 +105,21 @@ class AutoThrottleMiddleware(BaseMiddleware):
     async def process_request(self, request: Request) -> None:
         self._unclaim(request)
         site = url_host(request.url)
+        if "crawl_delay" in request.meta:  # robots.txt was checked: follow what it says now
+            crawl_delay = request.meta["crawl_delay"]
+            if crawl_delay:
+                self._robots_delay[site] = float(crawl_delay)
+            else:
+                self._robots_delay.pop(site, None)
         async with self._locks.setdefault(site, asyncio.Lock()):
             loop = asyncio.get_running_loop()
             # Check again after each sleep: a Retry-After may have pushed the slot back meanwhile.
             while (wait := self._next_time.get(site, 0.0) - loop.time()) > 0:
                 await asyncio.sleep(wait)
             # +/-20% jitter avoids a perfectly regular rhythm, but never undercuts a
-            # published rate limit from site_delays.
+            # published rate limit (site_delays or robots.txt).
             jittered = self.delay_for(request.url) * random.uniform(0.8, 1.2)
-            self._next_time[site] = loop.time() + max(jittered, self.site_delays.get(site, 0.0))
+            self._next_time[site] = loop.time() + max(jittered, self.floor_for(request.url))
 
     async def process_response(self, request: Request, response: Response) -> Response:
         site, delay = url_host(request.url), self.delay_for(request.url)

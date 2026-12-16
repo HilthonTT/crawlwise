@@ -171,6 +171,45 @@ def test_url_helpers() -> None:
 
     assert url_host("HTTPS://Api.Example:8443/x?y") == "api.example:8443"
     assert url_origin("HTTPS://Api.Example:8443/x?y") == "https://api.example:8443"
+    # A default port is the same server: one throttle, one robots.txt.
+    assert url_host("http://x.example:80/") == url_host("http://x.example/") == "x.example"
+    assert url_origin("https://x.example:443/a") == "https://x.example"
+    assert url_host("http://x.example:443/") == "x.example:443"  # not http's default
+    assert url_host("http://[::1]:80/") == "[::1]" and url_host("http://[::1]/") == "[::1]"
+    assert url_host("http://user:pw@x.example/") == "user:pw@x.example"
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("http://x.example:80/a", "http://x.example/a"),
+        ("https://X.example:443", "https://x.example/"),
+        ("https://x.example:/a", "https://x.example/a"),
+        ("https://x.example/%7Euser/a%2db", "https://x.example/~user/a-b"),
+        ("https://x.example/a%2fb", "https://x.example/a%2Fb"),
+        ("https://x.example/?b=2&a=1#top", "https://x.example/?a=1&b=2"),
+    ],
+)
+def test_equivalent_urls_are_duplicates(a: str, b: str) -> None:
+    from otakrawl.core import canonicalize_url
+
+    assert canonicalize_url(a) == canonicalize_url(b)
+    assert Request(a).fingerprint == Request(b).fingerprint
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("http://x.example:8080/", "http://x.example/"),
+        ("https://x.example:80/", "https://x.example/"),
+        ("https://x.example/a%2Fb", "https://x.example/a/b"),  # an escaped "/" is not a "/"
+        ("https://x.example/A", "https://x.example/a"),
+    ],
+)
+def test_different_urls_stay_different(a: str, b: str) -> None:
+    from otakrawl.core import canonicalize_url
+
+    assert canonicalize_url(a) != canonicalize_url(b)
 
 
 # --- engine: retries, streaming, resuming ----------------------------
@@ -220,6 +259,41 @@ def test_stream_yields_every_item() -> None:
         return [item["n"] async for item in engine.stream()]
 
     assert sorted(asyncio.run(collect())) == [0, 1, 2, 3, 4, 5]
+
+
+def test_stream_pauses_the_crawl_while_the_consumer_is_behind() -> None:
+    class Many(Spider):
+        start_urls = ["https://site.example/"]
+
+        def parse(self, response: Any) -> Any:
+            for n in range(50):
+                yield {"n": n}
+
+    async def consume() -> tuple[list[int], int]:
+        engine = Engine(Many(), **offline(FakeFetcher(_page)))
+        seen: list[int] = []
+        most_ahead = 0
+        async for item in engine.stream(buffer=3):
+            seen.append(item["n"])
+            await asyncio.sleep(0)  # let the crawl run as far as it may
+            await asyncio.sleep(0)
+            # Items that left the pipelines but were not consumed yet: the buffer at most,
+            # plus the one a worker holds while it waits for room.
+            most_ahead = max(most_ahead, engine.stats["items"] - len(seen))
+        return seen, most_ahead
+
+    seen, most_ahead = asyncio.run(consume())
+    assert seen == list(range(50))
+    assert most_ahead <= 3
+
+
+def test_stream_needs_room_for_one_item() -> None:
+    async def go() -> None:
+        async for _ in Engine(Pages(), **offline(FakeFetcher(_page))).stream(buffer=0):
+            pass
+
+    with pytest.raises(ValueError, match="buffer"):
+        asyncio.run(go())
 
 
 def test_an_interrupted_crawl_resumes_where_it_stopped(tmp_path: Path) -> None:

@@ -6,7 +6,7 @@ import logging
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +131,7 @@ class Engine:
         self._active = 0
         self._in_flight: dict[int, Request] = {}
         self._delayed: dict[asyncio.Task[None], Request] = {}
-        self._item_sink: Callable[[Item], None] | None = None
+        self._item_sink: Callable[[Item], Awaitable[None]] | None = None
 
     @property
     def _wake(self) -> asyncio.Condition:
@@ -174,20 +174,34 @@ class Engine:
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
         return self.items
 
-    async def stream(self) -> AsyncIterator[Item]:
+    async def stream(self, buffer: int = 100) -> AsyncIterator[Item]:
         """Run the crawl and yield each item as soon as it leaves the pipelines.
 
-        Items are not collected (as with ``keep_items=False``). Stopping the
-        iteration early cancels the crawl, which saves its state if a ``job_dir``
-        is set. Errors of the crawl are raised at the end of the iteration.
+        Items are not collected (as with ``keep_items=False``). At most ``buffer``
+        items wait for the consumer: when it falls behind, the crawl pauses until
+        it catches up, so memory stays flat however slow the consumer is.
+        Stopping the iteration early cancels the crawl, which saves its state if
+        a ``job_dir`` is set. Errors of the crawl are raised at the end of the
+        iteration.
         """
+        if buffer < 1:
+            raise ValueError(f"buffer must be at least 1, got {buffer}")
+        # The queue itself is unbounded so that the end-of-crawl marker always fits;
+        # the semaphore bounds the items in it.
         queue: asyncio.Queue[Item | None] = asyncio.Queue()
+        room = asyncio.Semaphore(buffer)
+
+        async def sink(item: Item) -> None:
+            await room.acquire()  # a worker waits here while the consumer is behind
+            queue.put_nowait(item)
+
         keep, self.keep_items = self.keep_items, False
-        self._item_sink = queue.put_nowait
+        self._item_sink = sink
         task = asyncio.create_task(self.run())
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
             while (item := await queue.get()) is not None:
+                room.release()
                 yield item
             await task  # re-raise what stopped the crawl, if anything
         finally:
@@ -512,7 +526,7 @@ class Engine:
         if self.keep_items:
             self.items.append(item)
         if self._item_sink is not None:
-            self._item_sink(item)
+            await self._item_sink(item)
         self.stats["items"] += 1
 
 

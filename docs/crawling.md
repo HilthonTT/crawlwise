@@ -47,11 +47,12 @@ responses into `data`, and follows every link.
 | Class      | What it is                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Request`  | URL, `callback`, `errback`, `method`, `headers`, `body`, `meta` (data passed between callbacks), `priority`, `depth`, `dont_filter`, and `fetcher` (`"http"` or `"browser"`). `Request.post_json(url, payload)` builds a JSON POST for GraphQL and other APIs.                                                                                                                                    |
-| `Response` | `url`, `status`, `headers`, `body`, the `request` and `elapsed`. After a redirect, `request` is the last hop's, and `request.meta["redirect_urls"]` lists the URLs before it. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`. |
+| `Response` | `url`, `status`, `headers`, `body`, the `request` and `elapsed`. After a redirect, `request` is the last hop's, and `request.meta["redirect_urls"]` lists the URLs before it. `.text` decodes the body with the charset from the headers, then `<meta charset>`, then UTF-8. `.header(name)` reads a header whatever its case, and `.mime_type` gives the bare media type (`"application/json"`). Also `.json()`, `.selector`, `.css()`, `.xpath()` and `.follow(href)`, which resolves `href` against the page's `<base href>` if it has one. |
 | `Item`     | A `dict` that also allows `item.title` access.                                                                                                                                                                                                                                                                                                                                         |
 
-Two requests are duplicates when their method, canonical URL (sorted query, lower-case host, no
-fragment) and body are equal. `canonicalize_url()` is exported if you need the same rule.
+Two requests are duplicates when their method, canonical URL (sorted query, lower-case scheme and
+host, no default port, no fragment, needless `%` escapes such as `%7E` decoded) and body are
+equal. `canonicalize_url()` is exported if you need the same rule.
 
 ## Running a crawl
 
@@ -77,6 +78,9 @@ await engine.run()
 async for item in Engine(BlogSpider()).stream():  # items as they come, none kept
     print(item["title"])
 ```
+
+`stream(buffer=100)` holds at most `buffer` items for a consumer that falls behind; past that, the
+crawl pauses until the consumer catches up, so memory stays flat.
 
 | Option                                  | Effect                                                                                                                                                                                                                                                                                                                           |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

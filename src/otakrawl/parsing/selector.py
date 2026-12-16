@@ -15,7 +15,7 @@ from lxml import etree
 from lxml import html as lxml_html
 from lxml.html import HtmlElement
 
-from .document import parse_html
+from .document import document_base, parse_html
 
 #: Minimum similarity (0..1) for an adaptive match to be accepted.
 ADAPTIVE_THRESHOLD = 0.55
@@ -261,10 +261,19 @@ class Selector:
         """Outer HTML of the element."""
         return lxml_html.tostring(self.root, encoding="unicode")
 
+    @property
+    def base_url(self) -> str:
+        """What relative links resolve against: the page's ``<base href>``, else :attr:`url`."""
+        return document_base(self.root, self.url)
+
     def links(self) -> list[str]:
-        """Absolute http(s) links under this element (mailto:, javascript: etc. dropped)."""
+        """Absolute http(s) links under this element (mailto:, javascript: etc. dropped).
+
+        Relative links are resolved against :attr:`base_url`, as a browser would.
+        """
+        base = self.base_url
         hrefs = ((a.get("href") or "").strip() for a in self.root.iter("a"))
-        urls = (urljoin(self.url, h) for h in hrefs if h)
+        urls = (urljoin(base, h) for h in hrefs if h)
         return [u for u in urls if urlsplit(u).scheme in ("http", "https")]
 
     def find_similar(self, threshold: float = 0.6) -> SelectorList:

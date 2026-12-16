@@ -6,6 +6,23 @@ All notable changes to otakrawl are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- robots.txt `Crawl-delay` and `Request-rate` are honoured during crawls: `RobotsTxtMiddleware`
+  puts the delay in `meta["crawl_delay"]` and `AutoThrottleMiddleware` never goes faster.
+- robots.txt is fetched again after `RobotsTxtMiddleware(max_age=86400.0)` seconds, as RFC 9309
+  asks, so a long crawl follows rules that change while it runs.
+- Links resolve against the page's `<base href>` in `Selector.links()`, `Response.follow()` and
+  `to_markdown()`. `Selector.base_url` gives it.
+- `canonicalize_url()` drops default ports (`:80`, `:443`) and decodes needlessly escaped
+  characters (`%7E` is `~`), so those URLs are no longer crawled twice; per-host throttling and
+  robots.txt treat `host:80` and `host` as one server. Fingerprints of such URLs change, so a
+  resumed job or an existing cache may fetch them once more.
+- `Engine.stream(buffer=100)` holds at most `buffer` items for a slow consumer and pauses the
+  crawl meanwhile, instead of keeping every item in memory.
+- `BrowserFetcher` timeouts and network failures are retried: they raise the new
+  `TransientFetchError`, which `RetryMiddleware` handles like an HTTP transport error.
+
 ### Added
 
 - `Request(errback=...)`: called with the error response after the last retry, a robots.txt

@@ -5,11 +5,38 @@ import time
 from typing import Any
 
 from ..core.models import Request, Response
+from ..exceptions import TransientFetchError
 from .base import BaseFetcher
+
+#: Chromium network errors that say something about the request, not the network:
+#: trying again gives the same answer.
+_PERMANENT_NET_ERRORS = (
+    "net::ERR_ABORTED",  # e.g. the URL is a download
+    "net::ERR_BLOCKED_BY_CLIENT",
+    "net::ERR_INVALID_URL",
+    "net::ERR_UNKNOWN_URL_SCHEME",
+    "net::ERR_TOO_MANY_REDIRECTS",
+)
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether a Playwright error may pass on a retry: a timeout or a network failure."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if not type(exc).__module__.startswith("playwright"):
+        return False  # our own bugs are never retried
+    if type(exc).__name__ == "TimeoutError":
+        return True
+    message = str(exc)
+    return "net::ERR_" in message and not any(e in message for e in _PERMANENT_NET_ERRORS)
 
 
 class BrowserFetcher(BaseFetcher):
     """Renders pages in headless Chromium through Playwright (optional dependency).
+
+    Timeouts and network failures raise
+    :class:`~otakrawl.exceptions.TransientFetchError`, which
+    :class:`~otakrawl.downloader.middlewares.RetryMiddleware` retries.
 
     Args:
         headless: Hide the browser window.
@@ -77,15 +104,20 @@ class BrowserFetcher(BaseFetcher):
                 )
             if request.headers:
                 await page.set_extra_http_headers(request.headers)
-            pw_resp = await page.goto(request.url, wait_until="domcontentloaded")
-            # "networkidle" never happens on pages with live updates; cap the wait.
             try:
-                await page.wait_for_load_state("networkidle", timeout=self.idle_timeout_ms)
-            except Exception:  # Playwright TimeoutError: the page is usable anyway
-                pass
-            if self.wait_selector:
-                await page.wait_for_selector(self.wait_selector, timeout=15_000)
-            html = await page.content()
+                pw_resp = await page.goto(request.url, wait_until="domcontentloaded")
+                # "networkidle" never happens on pages with live updates; cap the wait.
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=self.idle_timeout_ms)
+                except Exception:  # Playwright TimeoutError: the page is usable anyway
+                    pass
+                if self.wait_selector:
+                    await page.wait_for_selector(self.wait_selector, timeout=15_000)
+                html = await page.content()
+            except Exception as exc:
+                if is_transient(exc):  # RetryMiddleware tries again
+                    raise TransientFetchError(request.url, f"{type(exc).__name__}: {exc}") from exc
+                raise
             # The body is the serialised DOM re-encoded as UTF-8, so the server's
             # charset and transfer headers no longer describe it.
             headers = {

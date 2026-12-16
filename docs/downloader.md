@@ -57,13 +57,15 @@ Built in:
   `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
   owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
   a common browser identity per request instead; use it only where the site allows it.
-- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0)`**: downloads each site's `robots.txt`
-  once, with the crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
+- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0)`**: downloads each
+  site's `robots.txt` once per `max_age` seconds (24 hours, the most RFC 9309 allows), with the
+  crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
   `meta["robots_blocked"] = True`, without contacting the site. `Content-Signal` lines (such as
   `ai-train=no`) end up in `meta["content_signal"]`. As RFC 9309 asks, a `robots.txt` answering
   `4xx` means no rules, while a `5xx`, a `429` or a network error disallows the whole site
   (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
-  `unreachable_retry` seconds later.
+  `unreachable_retry` seconds later. A `Crawl-delay` (or `Request-rate`) for the agent goes in
+  `meta["crawl_delay"]`, and `AutoThrottleMiddleware` never contacts the host more often.
 - **`HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None, vary=(), cache_private=False)`**:
   keeps `2xx` responses on disk, keyed by method, canonical URL and body, and answers repeats
   from there with `meta["cached"] = True`. `vary=["accept-language"]` adds those request headers
@@ -73,7 +75,8 @@ Built in:
 - **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
-  the host's `site_delays` entry, and waits out any `Retry-After`. While a host must wait, workers
+  the host's `site_delays` entry or the `Crawl-delay` of its robots.txt, and waits out any
+  `Retry-After`. While a host must wait, workers
   serve other hosts instead of queueing behind it.
 - **`RedirectMiddleware(max_redirects=20)`**: follows `301`, `302`, `303`, `307` and `308` one hop
   at a time. Each hop is a new request that goes through the scheduler and every middleware, as a
@@ -85,6 +88,7 @@ Built in:
   origin. Set `meta["dont_redirect"] = True` to get the `3xx` response in the callback instead.
   Pages fetched in the browser follow their redirects inside Chromium, unchecked.
 - **`RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)`**: retries `408`, `429`,
-  `500`, `502`, `503`, `504`, `522`, `524` and network errors, at a slightly lower priority, after
+  `500`, `502`, `503`, `504`, `522`, `524` and network errors (including the browser's timeouts and
+  connection failures, raised as `TransientFetchError`), at a slightly lower priority, after
   an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is
   in `meta["retry_times"]`.

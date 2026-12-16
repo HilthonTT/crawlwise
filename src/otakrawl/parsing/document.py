@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urljoin, urlsplit
 
 from lxml import etree
 from lxml import html as lxml_html
@@ -28,3 +29,16 @@ def parse_html(text: str | None) -> HtmlElement:
 
 def _empty() -> HtmlElement:
     return lxml_html.fromstring("<html></html>")
+
+
+def document_base(root: HtmlElement, url: str) -> str:
+    """The URL relative links of ``root``'s document resolve against.
+
+    That is the first ``<base href>`` resolved against ``url`` (HTML Living
+    Standard), or ``url`` itself when there is none or it is not http(s).
+    """
+    hrefs = root.getroottree().getroot().xpath("(//base[@href])[1]/@href")
+    if not hrefs:
+        return url
+    base = urljoin(url, str(hrefs[0]).strip())
+    return base if urlsplit(base).scheme in ("http", "https") else url

@@ -6,11 +6,16 @@ import random
 import httpx
 
 from ...core.models import Request, Response
+from ...exceptions import TransientFetchError
 from .base import BaseMiddleware
 
 
 class RetryMiddleware(BaseMiddleware):
     """Re-schedule requests that failed with a temporary status or a network error.
+
+    Network errors are :class:`httpx.TransportError` and
+    :class:`~otakrawl.exceptions.TransientFetchError` (the browser's timeouts and
+    connection failures).
 
     Each retry waits longer than the last: ``backoff * 2 ** n`` seconds (n = 0, 1, ...),
     capped at ``max_backoff`` and with +/-25% jitter, so that many failed requests
@@ -51,7 +56,7 @@ class RetryMiddleware(BaseMiddleware):
         return self._retry(request) or response
 
     async def process_exception(self, request: Request, exc: Exception) -> Request | None:
-        # Transport errors only (timeouts, refused connections); never our own bugs.
-        if isinstance(exc, httpx.TransportError):
+        # Transport errors only (timeouts, refused connections, the browser's too); never our own bugs.
+        if isinstance(exc, (httpx.TransportError, TransientFetchError)):
             return self._retry(request)
         return None

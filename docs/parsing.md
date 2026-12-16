@@ -8,7 +8,8 @@ Everything lives in `otakrawl.parsing`.
 `SelectorList` of `Selector`s. `.get(default=None)` gives the text of the first match and
 `.getall()` the text of each, whitespace collapsed. Each `Selector` has `.text`, `.attrib` (a dict
 of its attributes) and its own `.css()`/`.xpath()` for nested queries. `.links()` returns every
-link on the page as an absolute URL.
+link on the page as an absolute URL, resolved against the page's `<base href>` when it has one
+(`.base_url`).
 
 **Adaptive selection.** Pass `auto_save=True` to store a fingerprint of the matched element
 (tag, attributes, text, position among its parents). Later, pass `adaptive=True`: if the query
@@ -26,7 +27,7 @@ outside an event loop they are written at once. `store.flush()` writes pending o
 `[role=main]`, `#content`, `.content`, else `<body>`), removes scripts, styles, forms, navigation,
 page headers and footers, and elements whose class or id suggests a cookie banner, sidebar,
 newsletter box or advert, and renders headings, lists, tables, links and images as
-Markdown. Relative links are resolved against `base_url`. Pass `only_main=False` to keep the
+Markdown. Relative links are resolved against the page's `<base href>`, else `base_url`. Pass `only_main=False` to keep the
 whole page.
 
 ## Structured data

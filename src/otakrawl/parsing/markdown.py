@@ -5,7 +5,7 @@ from urllib.parse import urljoin
 
 from lxml.html import HtmlElement
 
-from .document import parse_html
+from .document import document_base, parse_html
 
 #: Never useful to a reader or a model.
 DROP_TAGS = frozenset({"script", "style", "noscript", "svg", "iframe", "form", "button", "template"})
@@ -54,11 +54,16 @@ def clean(root: HtmlElement, only_main: bool = True) -> None:
 
 
 def to_markdown(html: str, base_url: str = "", only_main: bool = True) -> str:
-    """Convert HTML to Markdown. ``base_url`` makes relative links and images absolute."""
+    """Convert HTML to Markdown.
+
+    ``base_url`` (the page's URL) makes relative links and images absolute; a
+    ``<base href>`` in the page takes precedence, as in a browser.
+    """
     root = parse_html(html)
+    base = document_base(root, base_url)  # before clean(): <base> sits in <head>
     content = main_content(root) if only_main else root
     clean(content, only_main=only_main)
-    md = re.sub(r"\n{3,}", "\n\n", _tidy(_render(content, base_url))).strip()
+    md = re.sub(r"\n{3,}", "\n\n", _tidy(_render(content, base))).strip()
     return md + "\n"
 
 

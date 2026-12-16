@@ -37,7 +37,7 @@ class FetcherRouter(BaseFetcher):
     @staticmethod
     def looks_empty(resp: Response) -> bool:
         """Heuristic for 'blocked or needs JavaScript' (HTML pages only)."""
-        if resp.mime_type not in ("", "text/html", "application/xhtml+xml"):
+        if not resp.is_html:
             return False
         if resp.status in (403, 503):
             return True

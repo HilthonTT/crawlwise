@@ -22,26 +22,61 @@ def get_header(headers: Mapping[str, str], name: str, default: str | None = None
     return next((v for k, v in headers.items() if k.lower() == name), default)
 
 
+_DEFAULT_PORTS = {"http": "80", "https": "443"}
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+#: RFC 3986 unreserved characters: escaping them changes nothing, so they are decoded.
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def _netloc(scheme: str, netloc: str) -> str:
+    """Lower-cased ``netloc`` without the scheme's default port (``:80`` for http) or an empty one."""
+    netloc = netloc.lower()
+    host, sep, port = netloc.rpartition(":")
+    # "]" after the colon means it was inside an IPv6 literal, not before a port.
+    if sep and "]" not in port and port in ("", _DEFAULT_PORTS.get(scheme.lower())):
+        return host
+    return netloc
+
+
+def _normalize_escapes(path: str) -> str:
+    """Decode escaped unreserved characters (``%7E`` -> ``~``) and upper-case the other escapes."""
+
+    def fix(match: re.Match[str]) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char in _UNRESERVED else "%" + match.group(1).upper()
+
+    return _ESCAPE.sub(fix, path)
+
+
 def url_host(url: str) -> str:
-    """Lower-cased ``host[:port]`` of ``url``: the key for per-server state such as delays."""
-    return urlsplit(url).netloc.lower()
+    """Lower-cased ``host[:port]`` of ``url``: the key for per-server state such as delays.
+
+    The scheme's default port is left out, so ``http://x.example:80/`` and
+    ``http://x.example/`` share one host.
+    """
+    p = urlsplit(url)
+    return _netloc(p.scheme, p.netloc)
 
 
 def url_origin(url: str) -> str:
     """Lower-cased ``scheme://host[:port]`` of ``url``: the scope of one robots.txt."""
     p = urlsplit(url)
-    return f"{p.scheme.lower()}://{p.netloc.lower()}"
+    return f"{p.scheme.lower()}://{_netloc(p.scheme, p.netloc)}"
 
 
 def canonicalize_url(url: str) -> str:
     """Normalise a URL so that equivalent URLs compare equal.
 
-    Sorts the query string, lower-cases scheme and host, turns an empty path
-    into ``/`` and drops the fragment (it never reaches the server).
+    Sorts the query string, lower-cases scheme and host, drops the scheme's
+    default port, decodes needlessly escaped characters in the path (``%7E``
+    is ``~``) and upper-cases the other escapes, turns an empty path into
+    ``/`` and drops the fragment (it never reaches the server).
     """
     parts = urlsplit(url)
     query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
-    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", query, ""))
+    scheme = parts.scheme.lower()
+    path = _normalize_escapes(parts.path) or "/"
+    return urlunsplit((scheme, _netloc(scheme, parts.netloc), path, query, ""))
 
 
 @dataclass
@@ -158,9 +193,18 @@ class Response:
         """Shortcut for ``response.selector.xpath(...)``."""
         return self.selector.xpath(query, **kwargs)
 
+    @property
+    def is_html(self) -> bool:
+        """Whether the body is an HTML page (or has no ``Content-Type`` to say otherwise)."""
+        return self.mime_type in ("", "text/html", "application/xhtml+xml")
+
     def follow(self, href: str, callback: Callable[..., Any] | None = None, **kwargs: Any) -> Request:
-        """Follow a link, resolved against the final URL (after redirects)."""
-        return self.request.follow(urljoin(self.url, href), callback=callback, **kwargs)
+        """Follow a link, resolved as a browser would: against the page's ``<base href>``
+        if it is an HTML page that has one, else against the final URL (after redirects)."""
+        # An absolute link needs no base: no reason to parse the page for one.
+        relative = not urlsplit(href.strip()).scheme
+        base = self.selector.base_url if relative and self.is_html else self.url
+        return self.request.follow(urljoin(base, href), callback=callback, **kwargs)
 
 
 class Item(dict):

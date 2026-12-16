@@ -179,6 +179,83 @@ def test_robots_is_fetched_once_with_a_real_user_agent(monkeypatch: pytest.Monke
     assert seen[0].headers["user-agent"] == DEFAULT_USER_AGENT
 
 
+def test_robots_crawl_delay_reaches_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = "User-agent: *\nCrawl-delay: 5\nRequest-rate: 1/8\n\nUser-agent: fastbot\nDisallow:\n"
+    _robots(monkeypatch, lambda r: httpx.Response(200, text=rules))
+    requests = [Request("https://slow.example/a"), Request("https://slow.example/b")]
+
+    async def go() -> None:
+        for mw, request in zip(
+            (RobotsTxtMiddleware(), RobotsTxtMiddleware("fastbot")), requests, strict=True
+        ):
+            try:
+                assert await mw.process_request(request) is None
+            finally:
+                await mw.close()
+
+    asyncio.run(go())
+    assert requests[0].meta["crawl_delay"] == 8.0  # the larger of 5 s and 1 request per 8 s
+    assert requests[1].meta["crawl_delay"] is None  # its own group asks for no delay
+
+
+def test_throttle_never_goes_faster_than_robots_crawl_delay() -> None:
+    mw = AutoThrottleMiddleware(start_delay=0.1, min_delay=0.1, max_delay=1.0)
+
+    async def go() -> tuple[float, float, float]:
+        request = Request("https://slow.example/a", meta={"crawl_delay": 5.0})
+        await mw.process_request(request)
+        slot = mw.next_slot_in("https://slow.example/b")
+        # Fast answers and 429s move the adaptive delay, never below the floor.
+        fast = Response("https://slow.example/a", 200, {}, b"", request, elapsed=0.01)
+        await mw.process_response(request, fast)
+        after_fast = mw.delay_for("https://slow.example/b")
+        # robots.txt read again without a Crawl-delay: the floor goes.
+        await mw.process_request(Request("https://slow.example/c", meta={"crawl_delay": None}))
+        return slot, after_fast, mw.floor_for("https://slow.example/d")
+
+    slot, after_fast, lifted = asyncio.run(go())
+    assert slot >= 5.0 - 0.1  # the jitter never undercuts the site's delay
+    assert after_fast == 5.0
+    assert lifted == 0.0
+    assert mw.delay_for("https://other.example/") == 0.1  # other hosts are not slowed
+
+
+def test_engine_spaces_requests_by_crawl_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    _robots(monkeypatch, lambda r: httpx.Response(200, text="User-agent: *\nCrawl-delay: 1\n"))
+    times: list[float] = []
+
+    def stamp(request: Request) -> Any:
+        times.append(asyncio.get_running_loop().time())
+        return 200, "application/json", {}
+
+    class Two(Spider):
+        start_urls = ["https://slow.example/1", "https://slow.example/2"]
+
+    from otakrawl.core import Engine
+    from otakrawl.downloader import FetcherRouter
+
+    engine = Engine(Two(), concurrency=2, fetcher=FetcherRouter(FakeFetcher(stamp), auto_escalate=False))
+    throttle = engine.middlewares[-1]
+    assert isinstance(throttle, AutoThrottleMiddleware)
+    throttle.start_delay = throttle.min_delay = 0.0
+    asyncio.run(engine.run())
+    assert len(times) == 2 and times[1] - times[0] >= 1.0 * 0.99
+
+
+def test_robots_txt_is_read_again_after_max_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter(
+        [
+            httpx.Response(200, text="User-agent: *\nDisallow:\n"),
+            httpx.Response(200, text="User-agent: *\nDisallow: /\n"),
+        ]
+    )
+    seen = _robots(monkeypatch, lambda r: next(answers))
+    first, second = _ask(RobotsTxtMiddleware(max_age=0), "https://site.example/a", "https://site.example/b")
+    assert first is None and second is not None  # the site changed its rules meanwhile
+    assert second.request.meta.get("robots_unreachable") is None
+    assert len(seen) == 2
+
+
 def test_retry_backoff_grows_and_is_capped() -> None:
     mw = RetryMiddleware(max_retries=10, backoff=1.0, max_backoff=4.0)
     request = Request("https://site.example/")
@@ -383,6 +460,53 @@ def test_browser_fetcher_renders_a_page() -> None:
     assert "ナルト" in response.text
     assert page.routes == ["**/*"] and page.headers == {"X-Test": "1"} and page.closed
     assert fetcher._context is None and fetcher._pw is None
+
+
+class PlaywrightError(Exception):
+    """Stands in for playwright's own errors, recognised by their module."""
+
+
+PlaywrightError.__module__ = "playwright._impl._errors"
+
+
+class PlaywrightTimeout(PlaywrightError):
+    pass
+
+
+PlaywrightTimeout.__name__ = "TimeoutError"
+PlaywrightTimeout.__module__ = PlaywrightError.__module__
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (PlaywrightTimeout("Timeout 30000ms exceeded"), True),
+        (PlaywrightError("page.goto: net::ERR_CONNECTION_RESET at https://x"), True),
+        (PlaywrightError("page.goto: net::ERR_ABORTED at https://x"), False),
+        (PlaywrightError("Target page, context or browser has been closed"), False),
+        (KeyError("a bug of ours"), False),
+    ],
+)
+def test_browser_timeouts_and_network_errors_are_retried(error: Exception, transient: bool) -> None:
+    from otakrawl.exceptions import TransientFetchError
+
+    class Failing(FakePage):
+        async def goto(self, url: str, wait_until: str) -> Any:
+            raise error
+
+    page = Failing()
+    with pytest.raises(Exception) as caught:
+        asyncio.run(browser_with(page).fetch(Request("https://site.example/")))
+    assert page.closed
+    assert isinstance(caught.value, TransientFetchError) is transient
+    if transient:
+        assert caught.value.__cause__ is error
+        retry = asyncio.run(
+            RetryMiddleware().process_exception(Request("https://site.example/"), caught.value)
+        )
+        assert retry is not None and retry.meta["retry_times"] == 1
+    else:
+        assert caught.value is error
 
 
 def test_browser_fetcher_refuses_post_and_reports_close_errors() -> None:
