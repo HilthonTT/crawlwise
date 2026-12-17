@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
 from ..core.models import Request, Response, url_origin
 from ..exceptions import TransientFetchError
 from .base import BaseFetcher
+
+log = logging.getLogger(__name__)
 
 #: Chromium network errors that say something about the request, not the network:
 #: trying again gives the same answer.
@@ -50,6 +53,10 @@ class BrowserFetcher(BaseFetcher):
     requests the page makes to the request's own origin (the page itself, its
     same-site API calls), never to third-party scripts, images or trackers.
     Redirects of the page are followed inside Chromium, unchecked by the engine.
+
+    If Chromium crashes or disconnects, the fetches it was rendering raise
+    :class:`~otakrawl.exceptions.TransientFetchError` (so they are retried) and the next
+    fetch launches a new browser.
     """
 
     def __init__(
@@ -76,6 +83,12 @@ class BrowserFetcher(BaseFetcher):
 
     async def _ensure_started(self) -> None:
         async with self._start_lock:
+            if self._context is not None and not self._browser.is_connected():
+                log.warning("Chromium has disconnected; launching a new browser")
+                try:
+                    await self.close()
+                except Exception as exc:  # a dead browser seldom closes cleanly
+                    log.debug("Closing the disconnected browser failed: %r", exc)
             if self._context is None:
                 await self._start()
 
@@ -124,7 +137,12 @@ class BrowserFetcher(BaseFetcher):
 
     async def _render(self, request: Request) -> Response:
         start = time.perf_counter()
-        page = await self._context.new_page()
+        # Kept, so that a crash is told apart even after another fetch has relaunched.
+        browser, context = self._browser, self._context
+        try:
+            page = await context.new_page()
+        except Exception as exc:
+            raise self._failure(exc, request, browser) from exc
         try:
             if self.block_resources or request.headers:
                 await page.route("**/*", self._router(request))
@@ -139,9 +157,10 @@ class BrowserFetcher(BaseFetcher):
                     await page.wait_for_selector(self.wait_selector, timeout=15_000)
                 html = await page.content()
             except Exception as exc:
-                if is_transient(exc):  # RetryMiddleware tries again
-                    raise TransientFetchError(request.url, f"{type(exc).__name__}: {exc}") from exc
-                raise
+                failure = self._failure(exc, request, browser)
+                if failure is exc:
+                    raise
+                raise failure from exc
             # The body is the serialised DOM re-encoded as UTF-8, so the server's
             # charset and transfer headers no longer describe it.
             headers = {
@@ -159,7 +178,20 @@ class BrowserFetcher(BaseFetcher):
                 elapsed=time.perf_counter() - start,
             )
         finally:
-            await page.close()
+            try:
+                await page.close()
+            except Exception:
+                if browser.is_connected():
+                    raise  # with the browser gone, the page is gone too
+
+    @staticmethod
+    def _failure(exc: Exception, request: Request, browser: Any) -> Exception:
+        """The error to raise for ``exc``: retryable when it may pass, ``exc`` itself if not."""
+        if not browser.is_connected():  # Chromium crashed: the next fetch relaunches it
+            return TransientFetchError(request.url, f"the browser disconnected ({type(exc).__name__}: {exc})")
+        if is_transient(exc):  # RetryMiddleware tries again
+            return TransientFetchError(request.url, f"{type(exc).__name__}: {exc}")
+        return exc
 
     async def close(self) -> None:
         # Close whatever got started; a failed launch can leave only the driver.

@@ -442,6 +442,10 @@ def browser_with(page: FakePage, **kwargs: Any) -> Any:
     class Closable:
         def __init__(self) -> None:
             self.closed = False
+            self.connected = True
+
+        def is_connected(self) -> bool:
+            return self.connected
 
         async def new_page(self) -> FakePage:
             return page
@@ -586,6 +590,49 @@ def test_browser_timeouts_and_network_errors_are_retried(error: Exception, trans
         assert retry is not None and retry.meta["retry_times"] == 1
     else:
         assert caught.value is error
+
+
+def test_a_crash_while_rendering_is_retried() -> None:
+    from otakrawl.exceptions import TransientFetchError
+
+    page = FakePage()
+    fetcher = browser_with(page)
+
+    class Crashing(FakePage):
+        async def goto(self, url: str, wait_until: str) -> Any:
+            fetcher._browser.connected = False
+            raise PlaywrightError("Target page, context or browser has been closed")
+
+        async def close(self) -> None:
+            raise PlaywrightError("Target closed")  # the page went with the browser
+
+    fetcher._context.new_page = lambda: _ready(Crashing())
+    with pytest.raises(TransientFetchError, match="disconnected"):
+        asyncio.run(fetcher.fetch(Request("https://site.example/")))
+
+
+async def _ready(value: Any) -> Any:
+    return value
+
+
+def test_a_disconnected_browser_is_relaunched() -> None:
+    page = FakePage()
+    fetcher = browser_with(page)
+    dead_browser, dead_context = fetcher._browser, fetcher._context
+    dead_browser.connected = False
+    launches = []
+
+    async def start() -> None:
+        launches.append(1)
+        fresh = browser_with(page)
+        fetcher._pw, fetcher._browser, fetcher._context = fresh._pw, fresh._browser, fresh._context
+
+    fetcher._start = start
+    response = asyncio.run(fetcher.fetch(Request("https://site.example/")))
+    assert response.status == 201 and launches == [1]
+    assert dead_browser.closed and dead_context.closed  # the old process is let go
+    asyncio.run(fetcher.fetch(Request("https://site.example/2")))
+    assert launches == [1]  # a live browser is kept
 
 
 def test_browser_fetcher_refuses_post_and_reports_close_errors() -> None:

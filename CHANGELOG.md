@@ -67,6 +67,9 @@ All notable changes to otakrawl are listed here. The format follows
   crawl meanwhile, instead of keeping every item in memory.
 - `BrowserFetcher` timeouts and network failures are retried: they raise the new
   `TransientFetchError`, which `RetryMiddleware` handles like an HTTP transport error.
+- `BrowserFetcher` recovers when Chromium crashes or disconnects: the pages it was rendering
+  raise `TransientFetchError` and are retried, and the next fetch launches a new browser, where
+  before every later fetch failed with "Target closed".
 
 ### Added
 
