@@ -1,0 +1,936 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Async web-crawling framework for anime and manga sites, with adaptive selectors, LLM-ready Markdown and Claude-powered extraction.">
+      
+      
+      
+        <link rel="canonical" href="https://hilthontt.github.io/otakrawl/downloader/">
+      
+      
+        <link rel="prev" href="../crawling/">
+      
+      
+        <link rel="next" href="../pipelines/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Downloader - otakrawl</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="pink" data-md-color-accent="pink">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#downloader" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="otakrawl" class="md-header__button md-logo" aria-label="otakrawl" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            otakrawl
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Downloader
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/HilthonTT/otakrawl" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    HilthonTT/otakrawl
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="otakrawl" class="md-nav__button md-logo" aria-label="otakrawl" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    otakrawl
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/HilthonTT/otakrawl" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    HilthonTT/otakrawl
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../anime/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Anime and manga
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../parsing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Parsing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mapping/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Mapping a site
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crawling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Spiders and crawls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Downloader
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Downloader
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#scheduler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduler
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetchers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetchers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#downloader-middlewares" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Downloader middlewares
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pipelines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Item pipelines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../politeness/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Crawl politely
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Development
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#scheduler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduler
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fetchers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fetchers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#downloader-middlewares" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Downloader middlewares
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="downloader">Downloader<a class="headerlink" href="#downloader" title="Permanent link">&para;</a></h1>
+<h2 id="scheduler">Scheduler<a class="headerlink" href="#scheduler" title="Permanent link">&para;</a></h2>
+<p><code>Scheduler(max_depth=3, allowed_domains=None, max_pages=None)</code> is a priority queue: higher
+<code>priority</code> first, first-in first-out among equals. <code>enqueue(request)</code> returns <code>False</code> when the
+request is a duplicate, too deep, off-domain or over the page budget. Retries and redirect hops do not count
+against <code>max_pages</code>, and <code>dont_filter=True</code> skips the duplicate check. <code>pending()</code> lists the queued
+requests without removing them, and <code>restore()</code> loads a saved queue.</p>
+<p>Requests are queued per site (<code>host[:port]</code>). <code>next_ready(wait_for)</code> pops the best request whose
+site may be contacted now, skipping sites that must still wait; the engine uses it with the
+middlewares' <code>ready_in</code>, so a slow or rate-limited site never ties up every worker while
+requests to other sites wait.</p>
+<h2 id="fetchers">Fetchers<a class="headerlink" href="#fetchers" title="Permanent link">&para;</a></h2>
+<p>All fetchers implement <code>BaseFetcher</code>: <code>await fetch(request) -&gt; Response</code> and <code>await close()</code>.</p>
+<ul>
+<li><strong><code>HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES, follow_redirects=False, total_timeout=120.0)</code></strong>:
+  a pooled <code>httpx.AsyncClient</code>. Fast, no JavaScript. It returns redirects as they are, for
+  <code>RedirectMiddleware</code> to follow; pass <code>follow_redirects=True</code> to use it outside a crawl. Bodies are streamed, so a response over
+  <code>max_body_size</code>, or of a media type outside <code>allowed_types</code> (shell patterns; by default text,
+  HTML, JSON and XML), is dropped before it is downloaded and raises <code>ResponseSkipped</code>. Pass
+  <code>allowed_types=None</code> to download images or archives, and <code>max_body_size=None</code> to lift the cap.
+  <code>http2=True</code> needs <code>otakrawl[http2]</code>. The engine counts skipped responses as
+  <code>skipped_too_large</code> or <code>skipped_content_type</code> in its stats, not as errors. A fetch that takes
+  longer than <code>total_timeout</code> seconds in all (a server sending a trickle of bytes) raises
+  <code>TransientFetchError</code>, which <code>RetryMiddleware</code> retries. Repeated response headers are joined
+  with <code>", "</code>, except <code>Set-Cookie</code>, joined with a newline so that each cookie stays whole.</li>
+<li><strong><code>BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000, max_open_pages=4, selector_timeout_ms=15_000)</code></strong>:
+  renders pages in headless Chromium through Playwright, at most <code>max_open_pages</code> at once. Images,
+  media and fonts are skipped by default; <code>wait_selector</code> waits for an element before the page
+  counts as ready, and raises <code>SelectorNotFound</code> (not retried) if it does not appear within
+  <code>selector_timeout_ms</code>. If Chromium crashes, the pages it was rendering are retried and the next
+  fetch launches a new browser. The request's headers go only with requests to its own origin, never to
+  third-party scripts or trackers the page loads.</li>
+<li><strong><code>FetcherRouter(http=None, browser=None, auto_escalate=True, max_failed_escalations=3)</code></strong>: sends each request to the
+  fetcher named in <code>request.fetcher</code>. A GET whose HTTP response is an HTML <code>403</code>, a <code>503</code> that is a
+  known bot-challenge page, or a near-empty <code>2xx</code> JavaScript shell is fetched again in the browser,
+  and <code>request.meta["escalated"]</code> is set. A <code>429</code> or a plain <code>503</code> is never escalated: the polite
+  answer is to slow down and retry. Nor is a redirect, which Chromium would follow unchecked. The browser starts only when first
+  needed; if Playwright is not installed, escalation turns itself off. After
+  <code>max_failed_escalations</code> escalations in a row to one origin that did not help (the browser
+  failed or was blocked too), that origin is no longer escalated; a success resets the count.</li>
+</ul>
+<h2 id="downloader-middlewares">Downloader middlewares<a class="headerlink" href="#downloader-middlewares" title="Permanent link">&para;</a></h2>
+<p>Middlewares wrap each fetch. Subclass <code>BaseMiddleware</code> and override any of three hooks:</p>
+<table>
+<thead>
+<tr>
+<th>Hook</th>
+<th>Return</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>process_request(request)</code></td>
+<td><code>None</code> to go on, or a <code>Response</code> to skip the fetch</td>
+</tr>
+<tr>
+<td><code>process_response(request, response)</code></td>
+<td>the <code>Response</code>, or a <code>Request</code> to schedule instead</td>
+</tr>
+<tr>
+<td><code>process_exception(request, exc)</code></td>
+<td><code>None</code>, or a <code>Request</code> to retry</td>
+</tr>
+<tr>
+<td><code>close()</code></td>
+<td>nothing; called once when the crawl ends, to release connections or files</td>
+</tr>
+</tbody>
+</table>
+<p>A middleware that holds requests back can also override three synchronous scheduling hooks:
+<code>ready_in(request)</code> (seconds before it would let the request through without waiting), <code>claim(request)</code>
+(the engine has taken it from the queue) and <code>release(request)</code> (the engine is done with it). The
+engine prefers requests that need not wait, so workers stay busy elsewhere.</p>
+<p>Built in:</p>
+<ul>
+<li><strong><code>DefaultHeadersMiddleware(user_agent=None, rotate=False)</code></strong>: fills in <code>User-Agent</code>, <code>Accept</code>
+  and <code>Accept-Language</code> unless the request set them. With no <code>user_agent</code> it sends
+  <code>DEFAULT_USER_AGENT</code> (<code>otakrawl/&lt;version&gt; (+https://github.com/HilthonTT/otakrawl)</code>), so site
+  owners can see who is crawling. <code>rotate=True</code> (or <code>rotate_user_agents = True</code> on a spider) picks
+  a common browser identity per request instead; use it only where the site allows it.</li>
+<li><strong><code>RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0, robots_retries=3, robots_retry_delay=5.0, max_sites=10000)</code></strong>: downloads each
+  site's <code>robots.txt</code> once per <code>max_age</code> seconds (24 hours, the most RFC 9309 allows), with the
+  crawler's User-Agent, and answers disallowed requests with a synthetic <code>403</code> and
+  <code>meta["robots_blocked"] = True</code>, without contacting the site. <code>Content-Signal</code> lines (such as
+  <code>ai-train=no</code>) end up in <code>meta["content_signal"]</code>. As RFC 9309 asks, a <code>robots.txt</code> answering
+  <code>4xx</code> means no rules. A <code>5xx</code>, a <code>429</code> or a network error first holds the site's requests back
+  (workers serve other sites meanwhile) and asks for <code>robots.txt</code> again after
+  <code>robots_retry_delay</code> seconds, doubling, up to <code>robots_retries</code> times; only then is the whole
+  site disallowed (<code>meta["robots_unreachable"] = True</code>) until <code>robots.txt</code> is asked for again
+  <code>unreachable_retry</code> seconds later. Only the first 500 KiB of a <code>robots.txt</code> are read, and its
+  rules are matched as RFC 9309 says on every Python version (<code>*</code> and <code>$</code> wildcards, longest
+  match wins), by <code>RobotRules</code>. A <code>Crawl-delay</code> (or <code>Request-rate</code>) for the agent goes in
+  <code>meta["crawl_delay"]</code>, and <code>AutoThrottleMiddleware</code> never contacts the host more often.</li>
+<li><strong><code>HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None, vary=(), cache_private=False)</code></strong>:
+  keeps <code>2xx</code> responses on disk, keyed by method, canonical URL and body, and answers repeats
+  from there with <code>meta["cached"] = True</code>. <code>vary=["accept-language"]</code> adds those request headers
+  to the key; the key is fixed when the request is looked up, so a header that
+  <code>DefaultHeadersMiddleware</code> fills in later still hits. Expired entries are deleted when found, and
+  a failed write (a full disk) is logged without losing the page. Requests with an <code>Authorization</code> or <code>Cookie</code> header are not cached unless
+  <code>cache_private=True</code>. Meant for developing spiders; off unless you add it or pass <code>cache_dir</code> to
+  the engine. For <code>vary</code> or <code>cache_private</code>, put your own instance first in <code>middlewares</code>.</li>
+<li><strong><code>AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None, max_hosts=10000)</code></strong>:
+  spaces requests to the same host, however many workers run, while different hosts go in
+  parallel. The delay moves toward the server's latency, doubles on <code>429</code>/<code>503</code>, never drops below
+  the host's <code>site_delays</code> entry or the <code>Crawl-delay</code> of its robots.txt, and waits out any
+  <code>Retry-After</code>. While a host must wait, workers
+  serve other hosts instead of queueing behind it. Past <code>max_hosts</code> hosts, idle ones are forgotten.</li>
+<li><strong><code>RedirectMiddleware(max_redirects=20)</code></strong>: follows <code>301</code>, <code>302</code>, <code>303</code>, <code>307</code> and <code>308</code> one hop
+  at a time. Each hop is a new request that goes through the scheduler and every middleware, as a
+  link would: a redirect to another site (outside <code>allowed_domains</code>), to a path robots.txt
+  disallows or to a page already crawled is not followed, and is counted as <code>redirects_dropped</code>.
+  The new request keeps the callback, depth, priority and meta, with <code>meta["redirect_times"]</code> and
+  <code>meta["redirect_urls"]</code> added. <code>301</code> and <code>302</code> turn a POST into a GET, and <code>303</code> turns anything
+  but HEAD into one; <code>Authorization</code> and <code>Cookie</code> headers are dropped when a redirect leaves the
+  origin. Set <code>meta["dont_redirect"] = True</code> to get the <code>3xx</code> response in the callback instead.
+  Pages fetched in the browser follow their redirects inside Chromium, unchecked.</li>
+<li><strong><code>RetryMiddleware(max_retries=2, backoff=1.0, max_backoff=60.0)</code></strong>: retries <code>408</code>, <code>429</code>,
+  <code>500</code>, <code>502</code>, <code>503</code>, <code>504</code>, <code>522</code>, <code>524</code> and network errors (including the browser's timeouts and
+  connection failures, raised as <code>TransientFetchError</code>), at a slightly lower priority, after
+  an exponential backoff (<code>backoff * 2 ** n</code> seconds, capped, with jitter). The attempt count is
+  in <code>meta["retry_times"]</code>. Errors of the request itself (<code>UnsupportedProtocol</code>,
+  <code>LocalProtocolError</code>) are not retried, and a <code>POST</code> or <code>PATCH</code> is retried after a network
+  error only if it never reached the server (a failed connection), unless
+  <code>meta["retry_unsafe"] = True</code>.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy", "navigation.sections"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
