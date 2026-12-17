@@ -36,6 +36,14 @@ class Pipeline:
     async def close(self) -> None:
         """Called once after the crawl ends, even on errors."""
 
+    async def checkpoint(self) -> None:
+        """Make what was processed so far durable (e.g. flush buffered output).
+
+        A resumable crawl calls it before each periodic save of its state, while
+        no item is inside the pipelines: after a hard kill, the next run resumes
+        from that save, so whatever this writes out must not be lost.
+        """
+
     def get_state(self) -> Any:
         """JSON-ready state to keep when a resumable crawl stops early; ``None`` for none."""
         return None

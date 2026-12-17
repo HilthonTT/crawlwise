@@ -36,6 +36,23 @@ All notable changes to otakrawl are listed here. The format follows
   resumable job as lists, instead of making the request unsaveable; a request that still cannot be
   saved is logged with its URL and the reason.
 - `lookup(sources="jikan")` takes a single source name; before, it was read letter by letter.
+- `RetryMiddleware` no longer retries errors of the request itself (`UnsupportedProtocol`,
+  `LocalProtocolError`), and retries a `POST` or `PATCH` after a network error only if it cannot
+  have reached the server (a failed connection), unless `meta["retry_unsafe"] = True`.
+- A server that sends a trickle of bytes no longer holds a worker forever:
+  `HttpFetcher(total_timeout=120.0)` caps the whole fetch and raises `TransientFetchError`, which
+  `RetryMiddleware` retries.
+- robots.txt rules are matched as RFC 9309 says on every Python version (`*` and `$` wildcards,
+  the longest match wins), by the new `RobotRules`, in crawls and in `map_site`. Only the first
+  500 KiB of a robots.txt are read.
+- An errback that raises is logged, and the failed fetch counts as one error, not two.
+- Resuming a job whose spider no longer has a saved callback raises a `ValueError` that names the
+  callback and says to delete the `state.json`, instead of an `AttributeError`.
+- `JsonLinesPipeline` finishes a batch it started writing even when the crawl is cancelled, and on
+  resume ends a line that a kill left unfinished before it appends.
+- Adaptive selector stores serialise their data on the event loop and write it from a worker
+  thread through a unique temporary file, so a write never reads data being changed nor collides
+  with another.
 - robots.txt `Crawl-delay` and `Request-rate` are honoured during crawls: `RobotsTxtMiddleware`
   puts the delay in `meta["crawl_delay"]` and `AutoThrottleMiddleware` never goes faster.
 - robots.txt is fetched again after `RobotsTxtMiddleware(max_age=86400.0)` seconds, as RFC 9309
@@ -57,6 +74,14 @@ All notable changes to otakrawl are listed here. The format follows
   what it does.
 - `CleanTextPipeline(fields=..., exclude=...)` chooses the fields to clean.
 - `RobotsTxtMiddleware(robots_retries=3, robots_retry_delay=5.0)` (see Changed).
+- Periodic checkpoints: `Engine(checkpoint_interval=60.0)` saves a resumable crawl's state while
+  it runs, and `Engine.checkpoint()` saves it on demand, so a crawl killed outright resumes from
+  its last checkpoint. Pipelines flush first, through the new `Pipeline.checkpoint()` hook.
+- `JsonLinesPipeline` also flushes on a timer, so a quiet spell no longer leaves lines in memory.
+- `Engine(max_depth=None)` follows links at any depth; `Scheduler.recheck(url)`.
+- Memory bounds for broad crawls: `RobotsTxtMiddleware(max_sites=10000)`,
+  `AutoThrottleMiddleware(max_hosts=10000)` forget idle sites past that many, and
+  `BrowserFetcher(max_open_pages=4)` caps the pages rendered at once.
 - `Request(errback=...)`: called with the error response after the last retry, a robots.txt
   block, or the exception of a failed fetch. Saved with resumable jobs like callbacks.
 - `Spider.handle_statuses` and `meta["handle_statuses"]`: error statuses whose responses still
@@ -128,6 +153,15 @@ All notable changes to otakrawl are listed here. The format follows
 - **`CleanTextPipeline` keeps the line structure**: it tidies spaces within lines and collapses runs
   of blank lines, so Markdown and multi-line text stay readable; before, every string became one
   line. Strings inside lists and dicts are cleaned too.
+- **Repeated response headers are joined with `", "`, except `Set-Cookie`, joined with a
+  newline**, so `headers["set-cookie"].split("\n")` gives each cookie back; before, cookies were
+  joined with `", "` too, which cookie dates also contain.
+- The scheduler keeps sites in heaps, so taking a request costs about the same with ten sites or
+  a hundred thousand. A site that must wait is asked again once its wait is over or a request to
+  it finishes.
+- A spider's `custom_settings` keys other than `concurrency`, `max_depth` and `max_pages` are
+  named in a warning (they were silently ignored), and an `Engine` runs one crawl: a second
+  `run()` or `stream()` raises `RuntimeError`.
 - `HttpFetcher` no longer follows redirects unless given `follow_redirects=True`. A custom
   `middlewares` stack needs a `RedirectMiddleware` to follow them; without one, `3xx` responses
   go to the callbacks.

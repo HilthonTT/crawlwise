@@ -519,6 +519,28 @@ def test_browser_sends_request_headers_only_to_their_own_origin() -> None:
     assert routes["image"].outcome == "aborted"
 
 
+def test_browser_caps_the_pages_open_at_once() -> None:
+    peak = {"now": 0, "max": 0}
+
+    class Slow(FakePage):
+        async def goto(self, url: str, wait_until: str) -> Any:
+            peak["now"] += 1
+            peak["max"] = max(peak["max"], peak["now"])
+            await asyncio.sleep(0.01)
+            peak["now"] -= 1
+            return await super().goto(url, wait_until)
+
+    fetcher = browser_with(Slow(), max_open_pages=2)
+
+    async def go() -> None:
+        await asyncio.gather(*(fetcher.fetch(Request(f"https://site.example/{i}")) for i in range(6)))
+
+    asyncio.run(go())
+    assert peak["max"] == 2
+    with pytest.raises(ValueError):
+        browser_with(FakePage(), max_open_pages=0)
+
+
 class PlaywrightError(Exception):
     """Stands in for playwright's own errors, recognised by their module."""
 
@@ -807,6 +829,84 @@ def test_robots_keeps_rules_it_read_while_a_refresh_fails(monkeypatch: pytest.Mo
     assert a is None and x is not None and not x.request.meta.get("robots_unreachable")
 
 
+ROBOTS_WILDCARDS = """User-agent: *
+Disallow: /*.php$
+Disallow: /search*q=
+Disallow: /private/
+Allow: /private/public
+Disallow: /fish
+Allow: /fish*.html
+Allow: /page
+Disallow: /*.gif$
+"""
+
+
+@pytest.mark.parametrize(
+    ("path", "allowed"),
+    [
+        ("/index.php", False),
+        ("/index.php?x=1", True),  # "$": the URL ends there
+        ("/a/b.php", False),
+        ("/search?q=naruto", False),
+        ("/search/all?lang=en&q=x", False),
+        ("/search?lang=en", True),
+        ("/private/x", False),
+        ("/private/public/y", True),  # longest match wins, whatever the order
+        ("/fish/salmon.html", True),
+        ("/fish/salmon.htm", False),
+        ("/page", True),
+        ("/robots.txt", True),
+        ("/%7Eme", True),
+        ("/caf%C3%A9.gif", False),  # escaped and unescaped paths compare equal
+        ("/café.gif", False),
+    ],
+)
+def test_robots_wildcards_and_longest_match(path: str, allowed: bool) -> None:
+    from otakrawl.downloader.middlewares.robots import RobotRules
+
+    rules = RobotRules.parse(ROBOTS_WILDCARDS)
+    assert rules.can_fetch("otakrawl", "https://site.example" + path) is allowed
+
+
+def test_robots_rules_pick_the_agents_group_and_ignore_empty_rules() -> None:
+    from otakrawl.downloader.middlewares.robots import RobotRules
+
+    rules = RobotRules.parse("User-agent: *\nDisallow: /\n\nUser-agent: mybot\nDisallow:\nCrawl-delay: 2\n")
+    assert not rules.can_fetch("Other/1.0", "https://s.example/a")
+    assert rules.can_fetch("MyBot/1.0", "https://s.example/a")
+    assert rules.crawl_delay("MyBot/1.0") == 2.0 and rules.crawl_delay("Other") is None
+    assert RobotRules.parse("").can_fetch("x", "https://s.example/a")
+    # Many wildcards: plain string searches, not a backtracking regular expression.
+    slow = RobotRules.parse("User-agent: *\nDisallow: /" + "*a" * 200 + "b\n")
+    assert slow.can_fetch("x", "https://s.example/" + "a" * 5000)
+
+
+def test_robots_reads_only_the_first_500_kib(monkeypatch: pytest.MonkeyPatch) -> None:
+    filler = "# " + "x" * 1000 + "\n"
+    rules = "User-agent: *\nDisallow: /early\n" + filler * 600 + "Disallow: /late\n"
+    _robots(monkeypatch, lambda r: httpx.Response(200, text=rules))
+    early, late = _ask(RobotsTxtMiddleware(), "https://site.example/early", "https://site.example/late")
+    assert early is not None and late is None  # past 500 KiB: not read
+
+
+def test_robots_remembers_a_bounded_number_of_sites(monkeypatch: pytest.MonkeyPatch) -> None:
+    _robots(monkeypatch, lambda r: httpx.Response(404))
+    mw = RobotsTxtMiddleware(max_sites=3)
+    assert _ask(mw, *(f"https://s{i}.example/" for i in range(10))) == [None] * 10
+    assert list(mw._sites) == ["https://s7.example", "https://s8.example", "https://s9.example"]
+
+
+def test_throttle_forgets_idle_hosts_in_a_broad_crawl() -> None:
+    async def go() -> AutoThrottleMiddleware:
+        mw = AutoThrottleMiddleware(start_delay=0.0, min_delay=0.0, max_hosts=5)
+        for i in range(50):
+            await mw.process_request(Request(f"https://h{i}.example/"))
+        return mw
+
+    mw = asyncio.run(go())
+    assert len(mw._next_time) <= 6 and len(mw._locks) <= 6
+
+
 # --- HttpCacheMiddleware ---------------------------------------------------------------------
 
 
@@ -878,3 +978,53 @@ def test_expired_cache_entries_are_deleted(tmp_path: Any) -> None:
     )
     assert asyncio.run(cache.process_request(request)) is None
     assert not path.exists()
+
+
+# --- RetryMiddleware: what is safe to send again ---------------------------------------------
+
+
+def _retried(exc: Exception, method: str = "GET", **meta: Any) -> bool:
+    request = Request("https://site.example/", method=method, meta=meta)
+    return asyncio.run(RetryMiddleware().process_exception(request, exc)) is not None
+
+
+def test_errors_of_the_request_itself_are_not_retried() -> None:
+    assert not _retried(httpx.UnsupportedProtocol("Request URL has an unsupported protocol 'ftp://'"))
+    assert not _retried(httpx.LocalProtocolError("Illegal header value"))
+    assert not _retried(httpx.InvalidURL("bad"))
+    assert _retried(httpx.ReadTimeout("slow")) and _retried(httpx.RemoteProtocolError("dropped"))
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_unsafe_methods_are_retried_only_when_not_sent(method: str) -> None:
+    assert _retried(httpx.ConnectError("refused"), method)
+    assert _retried(httpx.ConnectTimeout("no answer"), method)
+    assert not _retried(httpx.ReadTimeout("slow"), method)  # the server may have acted on it
+    assert not _retried(httpx.RemoteProtocolError("dropped"), method)
+    assert _retried(httpx.ReadTimeout("slow"), method, retry_unsafe=True)
+    assert _retried(httpx.ReadTimeout("slow"), "PUT")  # idempotent
+
+
+# --- HttpFetcher: deadline, repeated headers -------------------------------------------------
+
+
+def test_a_trickling_server_hits_the_total_timeout() -> None:
+    from otakrawl.exceptions import TransientFetchError
+
+    async def trickle() -> Any:
+        while True:
+            await asyncio.sleep(0.01)  # each read is quick: only the total deadline helps
+            yield b"x"
+
+    slow = httpx.Response(200, headers={"Content-Type": "text/html"}, content=trickle())
+    with pytest.raises(TransientFetchError) as exc:
+        _fetch(HttpFetcher(total_timeout=0.1), slow)
+    assert asyncio.run(RetryMiddleware().process_exception(Request("https://site.example/"), exc.value))
+
+
+def test_repeated_set_cookie_headers_stay_apart() -> None:
+    cookies = [("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT"), ("Set-Cookie", "b=2")]
+    reply = httpx.Response(200, headers=[*cookies, ("Vary", "Accept"), ("Vary", "Cookie")], content=b"")
+    headers = _fetch(HttpFetcher(), reply).headers
+    assert headers["set-cookie"].split("\n") == [v for _, v in cookies]
+    assert headers["vary"] == "Accept, Cookie"

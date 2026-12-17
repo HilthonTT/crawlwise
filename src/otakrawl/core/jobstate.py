@@ -86,15 +86,25 @@ def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
     return _request_data(request, spider)[0]
 
 
+def _spider_method(spider: Spider, name: str, role: str) -> Callable[..., Any]:
+    method = getattr(spider, name, None)
+    if not callable(method):
+        raise LookupError(f"the {role} {name!r} is not a method of spider {spider.name!r} any more")
+    return method
+
+
 def request_from_dict(data: dict[str, Any], spider: Spider) -> Request:
-    """The inverse of :func:`request_to_dict`."""
+    """The inverse of :func:`request_to_dict`.
+
+    ``LookupError`` if the spider no longer has the saved callback or errback.
+    """
     body = data.get("body")
     callback = data.get("callback")
     errback = data.get("errback")  # absent in states saved before errbacks existed
     return Request(
         url=data["url"],
-        callback=getattr(spider, callback) if callback else None,
-        errback=getattr(spider, errback) if errback else None,
+        callback=_spider_method(spider, callback, "callback") if callback else None,
+        errback=_spider_method(spider, errback, "errback") if errback else None,
         method=data.get("method", "GET"),
         headers=dict(data.get("headers") or {}),
         body=base64.b64decode(body) if body is not None else None,
@@ -120,8 +130,9 @@ class SavedCrawl:
 class JobState:
     """A crawl's state in ``directory/state.json``.
 
-    Written when a crawl stops before its end (interrupted, cancelled, failed);
-    deleted when a crawl finishes, so the next run starts afresh.
+    Written when a crawl stops before its end (interrupted, cancelled, failed)
+    and at each checkpoint while it runs; deleted when a crawl finishes, so the
+    next run starts afresh.
     """
 
     def __init__(self, directory: str | Path, spider: Spider) -> None:
@@ -146,8 +157,15 @@ class JobState:
                 f"{self.path} belongs to spider {data.get('spider')!r}, not {self.spider.name!r}; "
                 "use another job_dir"
             )
+        try:
+            requests = [request_from_dict(r, self.spider) for r in data["requests"]]
+        except LookupError as exc:
+            raise ValueError(
+                f"{self.path} cannot be resumed: {exc} (the spider changed since it was saved); "
+                "delete it to start over"
+            ) from exc
         return SavedCrawl(
-            requests=[request_from_dict(r, self.spider) for r in data["requests"]],
+            requests=requests,
             seen=set(data["seen"]),
             scheduled=int(data["scheduled"]),
             pipelines=list(data.get("pipelines") or []),

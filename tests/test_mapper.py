@@ -126,3 +126,15 @@ def test_start_page_links_come_only_from_html_pages(
         },
     )
     assert _map() == links
+
+
+def test_robots_wildcards_apply_to_mapped_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    _site(
+        monkeypatch,
+        {
+            "https://site.example/robots.txt": httpx.Response(200, text="User-agent: *\nDisallow: /*.pdf$\n"),
+            "https://site.example/sitemap.xml": b"<urlset><url><loc>https://site.example/a.pdf</loc></url>"
+            b"<url><loc>https://site.example/a.html</loc></url></urlset>",
+        },
+    )
+    assert _map() == ["https://site.example/a.html"]

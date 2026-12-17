@@ -43,6 +43,10 @@ class AutoThrottleMiddleware(BaseMiddleware):
 
     It also tells the engine (through :meth:`ready_in`) how long a request would
     wait, so that a worker serves another host meanwhile rather than queue here.
+
+    In a broad crawl, once more than ``max_hosts`` hosts are tracked, those that are
+    idle (their next slot has passed and no request to them is in progress) are
+    forgotten: their next request starts again from ``start_delay``.
     """
 
     def __init__(
@@ -51,11 +55,13 @@ class AutoThrottleMiddleware(BaseMiddleware):
         min_delay: float = 0.25,
         max_delay: float = 30.0,
         site_delays: dict[str, float] | None = None,
+        max_hosts: int = 10_000,
     ) -> None:
         self.start_delay = start_delay
         self.min_delay = min_delay
         self.max_delay = max_delay
         self.site_delays = {k.lower(): v for k, v in (site_delays or {}).items()}
+        self.max_hosts = max_hosts
         self._delay: dict[str, float] = {}
         #: Crawl-delay each host's robots.txt asks for, as last seen.
         self._robots_delay: dict[str, float] = {}
@@ -102,9 +108,23 @@ class AutoThrottleMiddleware(BaseMiddleware):
             if self._claimed[site] <= 0:
                 del self._claimed[site]
 
+    def _forget_idle_hosts(self) -> None:
+        """Drop the state of idle hosts once more than ``max_hosts`` are tracked."""
+        if len(self._next_time) <= self.max_hosts:
+            return
+        now = asyncio.get_running_loop().time()
+        for site, next_time in list(self._next_time.items()):
+            lock = self._locks.get(site)
+            if next_time > now or self._claimed.get(site) or (lock is not None and lock.locked()):
+                continue
+            for state in (self._next_time, self._delay, self._robots_delay, self._locks):
+                state.pop(site, None)
+
     async def process_request(self, request: Request) -> None:
         self._unclaim(request)
         site = url_host(request.url)
+        if site not in self._next_time:
+            self._forget_idle_hosts()
         if "crawl_delay" in request.meta:  # robots.txt was checked: follow what it says now
             crawl_delay = request.meta["crawl_delay"]
             if crawl_delay:

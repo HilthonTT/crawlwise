@@ -17,17 +17,21 @@ requests to other sites wait.
 
 All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `await close()`.
 
-- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES, follow_redirects=False)`**:
+- **`HttpFetcher(timeout=30.0, http2=False, max_body_size=16 MiB, allowed_types=TEXT_TYPES, follow_redirects=False, total_timeout=120.0)`**:
   a pooled `httpx.AsyncClient`. Fast, no JavaScript. It returns redirects as they are, for
   `RedirectMiddleware` to follow; pass `follow_redirects=True` to use it outside a crawl. Bodies are streamed, so a response over
   `max_body_size`, or of a media type outside `allowed_types` (shell patterns; by default text,
   HTML, JSON and XML), is dropped before it is downloaded and raises `ResponseSkipped`. Pass
   `allowed_types=None` to download images or archives, and `max_body_size=None` to lift the cap.
   `http2=True` needs `otakrawl[http2]`. The engine counts skipped responses as
-  `skipped_too_large` or `skipped_content_type` in its stats, not as errors.
-- **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000)`**:
-  renders pages in headless Chromium through Playwright. Images, media and fonts are skipped by
-  default; `wait_selector` waits for an element before the page counts as ready. The request's headers go only with requests to its own origin, never to
+  `skipped_too_large` or `skipped_content_type` in its stats, not as errors. A fetch that takes
+  longer than `total_timeout` seconds in all (a server sending a trickle of bytes) raises
+  `TransientFetchError`, which `RetryMiddleware` retries. Repeated response headers are joined
+  with `", "`, except `Set-Cookie`, joined with a newline so that each cookie stays whole.
+- **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000, max_open_pages=4)`**:
+  renders pages in headless Chromium through Playwright, at most `max_open_pages` at once. Images,
+  media and fonts are skipped by default; `wait_selector` waits for an element before the page
+  counts as ready. The request's headers go only with requests to its own origin, never to
   third-party scripts or trackers the page loads.
 - **`FetcherRouter(http=None, browser=None, auto_escalate=True)`**: sends each request to the
   fetcher named in `request.fetcher`. A GET whose HTTP response is an HTML `403`, a `503` that is a
@@ -59,7 +63,7 @@ Built in:
   `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
   owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
   a common browser identity per request instead; use it only where the site allows it.
-- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0, robots_retries=3, robots_retry_delay=5.0)`**: downloads each
+- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0, robots_retries=3, robots_retry_delay=5.0, max_sites=10000)`**: downloads each
   site's `robots.txt` once per `max_age` seconds (24 hours, the most RFC 9309 allows), with the
   crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
   `meta["robots_blocked"] = True`, without contacting the site. `Content-Signal` lines (such as
@@ -68,7 +72,9 @@ Built in:
   (workers serve other sites meanwhile) and asks for `robots.txt` again after
   `robots_retry_delay` seconds, doubling, up to `robots_retries` times; only then is the whole
   site disallowed (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
-  `unreachable_retry` seconds later. A `Crawl-delay` (or `Request-rate`) for the agent goes in
+  `unreachable_retry` seconds later. Only the first 500 KiB of a `robots.txt` are read, and its
+  rules are matched as RFC 9309 says on every Python version (`*` and `$` wildcards, longest
+  match wins), by `RobotRules`. A `Crawl-delay` (or `Request-rate`) for the agent goes in
   `meta["crawl_delay"]`, and `AutoThrottleMiddleware` never contacts the host more often.
 - **`HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None, vary=(), cache_private=False)`**:
   keeps `2xx` responses on disk, keyed by method, canonical URL and body, and answers repeats
@@ -78,12 +84,12 @@ Built in:
   a failed write (a full disk) is logged without losing the page. Requests with an `Authorization` or `Cookie` header are not cached unless
   `cache_private=True`. Meant for developing spiders; off unless you add it or pass `cache_dir` to
   the engine. For `vary` or `cache_private`, put your own instance first in `middlewares`.
-- **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:
+- **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None, max_hosts=10000)`**:
   spaces requests to the same host, however many workers run, while different hosts go in
   parallel. The delay moves toward the server's latency, doubles on `429`/`503`, never drops below
   the host's `site_delays` entry or the `Crawl-delay` of its robots.txt, and waits out any
   `Retry-After`. While a host must wait, workers
-  serve other hosts instead of queueing behind it.
+  serve other hosts instead of queueing behind it. Past `max_hosts` hosts, idle ones are forgotten.
 - **`RedirectMiddleware(max_redirects=20)`**: follows `301`, `302`, `303`, `307` and `308` one hop
   at a time. Each hop is a new request that goes through the scheduler and every middleware, as a
   link would: a redirect to another site (outside `allowed_domains`), to a path robots.txt
@@ -97,4 +103,7 @@ Built in:
   `500`, `502`, `503`, `504`, `522`, `524` and network errors (including the browser's timeouts and
   connection failures, raised as `TransientFetchError`), at a slightly lower priority, after
   an exponential backoff (`backoff * 2 ** n` seconds, capped, with jitter). The attempt count is
-  in `meta["retry_times"]`.
+  in `meta["retry_times"]`. Errors of the request itself (`UnsupportedProtocol`,
+  `LocalProtocolError`) are not retried, and a `POST` or `PATCH` is retried after a network
+  error only if it never reached the server (a failed connection), unless
+  `meta["retry_unsafe"] = True`.

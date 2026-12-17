@@ -43,6 +43,8 @@ class BrowserFetcher(BaseFetcher):
         wait_selector: CSS selector that must appear before the page counts as ready.
         block_resources: Skip images, media and fonts, which are never parsed.
         idle_timeout_ms: Longest wait for network traffic to settle after load.
+        max_open_pages: Pages rendered at once; more fetches wait for a free one,
+            so that many workers cannot open enough tabs to exhaust memory.
 
     The request's headers (``Authorization``, ``Cookie``...) are sent only with the
     requests the page makes to the request's own origin (the page itself, its
@@ -56,11 +58,16 @@ class BrowserFetcher(BaseFetcher):
         wait_selector: str | None = None,
         block_resources: bool = True,
         idle_timeout_ms: int = 10_000,
+        max_open_pages: int = 4,
     ) -> None:
         self.headless = headless
         self.wait_selector = wait_selector
         self.block_resources = block_resources
         self.idle_timeout_ms = idle_timeout_ms
+        if max_open_pages < 1:
+            raise ValueError(f"max_open_pages must be at least 1, got {max_open_pages}")
+        self.max_open_pages = max_open_pages
+        self._pages = asyncio.Semaphore(max_open_pages)
         self._pw: Any = None
         self._browser: Any = None
         self._context: Any = None
@@ -95,7 +102,8 @@ class BrowserFetcher(BaseFetcher):
         if request.method.upper() != "GET":
             raise ValueError(f"BrowserFetcher only supports GET, got {request.method} for {request.url}")
         await self._ensure_started()
-        return await self._render(request)
+        async with self._pages:
+            return await self._render(request)
 
     def _router(self, request: Request) -> Any:
         """Route handler: drops unneeded resources, adds the request's headers on its origin."""

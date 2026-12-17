@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import json
 import os
+import tempfile
 import threading
 import weakref
 from difflib import SequenceMatcher
@@ -50,8 +52,11 @@ class AdaptiveStore:
 
     def __init__(self, path: str | Path = ".otakrawl_adaptive.json") -> None:
         self.path = Path(path)
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # guards data, _dirty and _version
+        self._write_lock = threading.Lock()  # one file write at a time
         self._dirty = False
+        self._version = 0  # bumped by each change
+        self._written = 0  # version of the data on disk
         try:
             data = json.loads(self.path.read_text("utf-8"))
         except (FileNotFoundError, ValueError):
@@ -59,11 +64,13 @@ class AdaptiveStore:
         self.data: dict[str, dict[str, dict[str, Any]]] = data if isinstance(data, dict) else {}
 
     def save(self, domain: str, identifier: str, fingerprint: dict[str, Any]) -> None:
-        bucket = self.data.setdefault(domain, {})
-        if bucket.get(identifier) == fingerprint:
-            return
-        bucket[identifier] = fingerprint
-        self._dirty = True
+        with self._lock:
+            bucket = self.data.setdefault(domain, {})
+            if bucket.get(identifier) == fingerprint:
+                return
+            bucket[identifier] = fingerprint
+            self._dirty = True
+            self._version += 1
         try:
             asyncio.get_running_loop()
         except RuntimeError:  # plain synchronous code: nothing to block
@@ -71,22 +78,56 @@ class AdaptiveStore:
         else:
             _DIRTY_STORES.add(self)
 
-    def flush(self) -> None:
-        """Write pending changes to disk (does nothing when there are none)."""
+    def _snapshot(self) -> tuple[int, str] | None:
+        """The pending data as JSON text with its version, or None when nothing changed.
+
+        Taken under the lock in the caller's thread, so a write running in a worker
+        thread never reads the dict while the event loop changes it.
+        """
         with self._lock:
             if not self._dirty:
-                return
+                return None
             text = json.dumps(self.data, indent=2)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(text, "utf-8")
-            os.replace(tmp, self.path)
             self._dirty = False
+            version = self._version
         _DIRTY_STORES.discard(self)
+        return version, text
+
+    def _write(self, version: int, text: str) -> None:
+        """Write a snapshot atomically; an older snapshot never replaces a newer one."""
+        with self._write_lock:
+            if version <= self._written:
+                return
+            try:
+                # A unique temp file per write: two writers never share one.
+                fd, tmp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                    os.replace(tmp, self.path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+                    raise
+            except BaseException:
+                with self._lock:  # keep the changes pending for the next flush
+                    self._dirty = True
+                _DIRTY_STORES.add(self)
+                raise
+            self._written = version
+
+    def flush(self) -> None:
+        """Write pending changes to disk (does nothing when there are none)."""
+        snapshot = self._snapshot()
+        if snapshot is not None:
+            self._write(*snapshot)
 
     async def aflush(self) -> None:
-        """:meth:`flush` in a worker thread, for use inside an event loop."""
-        if self._dirty:
-            await asyncio.to_thread(self.flush)
+        """:meth:`flush` for use inside an event loop: the data is serialized here,
+        on the loop, and only the file write runs in a worker thread."""
+        snapshot = self._snapshot()
+        if snapshot is not None:
+            await asyncio.to_thread(self._write, *snapshot)
 
     def load(self, domain: str, identifier: str) -> dict[str, Any] | None:
         return self.data.get(domain, {}).get(identifier)

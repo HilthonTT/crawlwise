@@ -799,6 +799,174 @@ def test_meta_sets_survive_a_saved_job(tmp_path: Path, caplog: pytest.LogCapture
     assert [i["n"] for i in items] == [1]
 
 
+def test_a_saved_job_with_a_vanished_callback_says_what_to_do(tmp_path: Path) -> None:
+    from otakrawl.core.jobstate import JobState
+
+    class Old(Pages):
+        def parse_detail(self, response: Any) -> Any:
+            yield {}
+
+    old = Old()
+    JobState(tmp_path, old).save([Request("https://site.example/1", callback=old.parse_detail)], set(), 1)
+    with pytest.raises(ValueError, match=r"state\.json.*parse_detail.*delete it"):
+        run_spider(Pages(), FakeFetcher(_page), job_dir=tmp_path)
+
+
+def test_a_killed_crawl_resumes_from_its_last_checkpoint(tmp_path: Path) -> None:
+    from otakrawl.pipelines import DedupePipeline, JsonLinesPipeline
+
+    job, out = tmp_path / "job", tmp_path / "out.jsonl"
+    stuck = asyncio.Event()
+
+    class Hangs(FakeFetcher):
+        async def fetch(self, request: Any) -> Any:
+            if request.url.endswith("/3"):
+                stuck.set()
+                await asyncio.Event().wait()
+            return await super().fetch(request)
+
+    def pipelines() -> list[Any]:
+        # Batches far larger than the crawl, and no timed flush: only checkpoints write.
+        return [DedupePipeline(keys=["n"]), JsonLinesPipeline(out, flush_every=1000, flush_interval=3600)]
+
+    async def killed() -> tuple[str, str]:
+        engine = Engine(
+            Pages(),
+            concurrency=1,
+            job_dir=job,
+            pipelines=pipelines(),
+            checkpoint_interval=0.02,
+            **offline(Hangs(_page)),
+        )
+        task = asyncio.create_task(engine.run())
+        await stuck.wait()
+        await asyncio.sleep(0.15)
+        assert engine.stats["checkpoints"] > 0
+        # What a kill -9 now would leave on disk.
+        on_disk = (job / "state.json").read_text("utf-8"), out.read_text("utf-8")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return on_disk
+
+    state, lines = asyncio.run(killed())
+    assert sorted(json.loads(line)["n"] for line in lines.splitlines()) == [0, 1, 2]
+    assert "https://site.example/3" in state  # in flight when saved: not lost
+    (job / "state.json").write_text(state, "utf-8")
+    out.write_text(lines + '{"n": 9', "utf-8")  # and a line cut off by the kill
+    run_spider(Pages(), FakeFetcher(_page), job_dir=job, pipelines=pipelines())
+    written = out.read_text("utf-8").splitlines()
+    assert written[3] == '{"n": 9'
+    assert sorted(json.loads(line)["n"] for line in written[:3] + written[4:]) == [0, 1, 2, 3, 4, 5]
+
+
+def test_json_lines_flushes_on_a_timer(tmp_path: Path) -> None:
+    from otakrawl.pipelines import JsonLinesPipeline
+
+    out = tmp_path / "out.jsonl"
+
+    async def go() -> str:
+        pipe = JsonLinesPipeline(out, flush_every=1000, flush_interval=0.02)
+        await pipe.open()
+        await pipe.process_item(Item(n=1))
+        await asyncio.sleep(0.15)  # no other item comes
+        text = out.read_text("utf-8")
+        await pipe.close()
+        return text
+
+    assert asyncio.run(go()) == '{"n": 1}\n'
+
+
+def test_scheduler_scales_with_many_sites() -> None:
+    from otakrawl.core.scheduler import Scheduler
+
+    sched = Scheduler()
+    for i in range(3000):
+        sched.enqueue(Request(f"https://s{i}.test/", priority=i % 7))
+    asked = 0
+
+    def wait_for(r: Request) -> float:
+        nonlocal asked
+        asked += 1
+        return 0.0
+
+    served = []
+    while (request := sched.next_ready(wait_for)[0]) is not None:
+        served.append(request.priority)
+    assert len(served) == 3000 and served == sorted(served, reverse=True)
+    assert asked == 3000  # once per request, not once per site per request
+
+
+def test_scheduler_asks_a_waiting_site_again_when_told() -> None:
+    from otakrawl.core.scheduler import Scheduler
+
+    sched = Scheduler()
+    for i in range(3):
+        sched.enqueue(Request(f"https://a.test/{i}"))
+    sched.enqueue(Request("https://b.test/1", priority=1))
+    waits = {"a.test": 0.0, "b.test": 5.0}
+
+    def wait_for(r: Request) -> float:
+        return waits[r.url.split("/")[2]]
+
+    request, _ = sched.next_ready(wait_for)
+    assert request is not None and request.url == "https://a.test/0"  # b.test must wait
+    waits["b.test"] = 0.0
+    request, _ = sched.next_ready(wait_for)
+    assert request is not None and request.url == "https://a.test/1"  # b.test is not asked yet
+    sched.recheck("https://b.test/anything")  # e.g. a request to b.test just finished
+    request, _ = sched.next_ready(wait_for)
+    assert request is not None and request.url == "https://b.test/1"
+
+
+def test_unknown_custom_settings_are_named(caplog: pytest.LogCaptureFixture) -> None:
+    class Typo(Pages):
+        custom_settings = {"max_pages": 1, "concurency": 2}
+
+    with caplog.at_level("WARNING", logger="otakrawl.core.engine"):
+        items, _ = run_spider(Typo(), FakeFetcher(_page))
+    assert len(items) == 1  # the known one still applies
+    assert any("'concurency'" in r.getMessage() for r in caplog.records)
+
+
+def test_an_engine_runs_once() -> None:
+    engine = Engine(Pages(), **offline(FakeFetcher(_page)))
+    assert len(asyncio.run(engine.run())) == 6
+    with pytest.raises(RuntimeError, match="new Engine"):
+        asyncio.run(engine.run())
+
+    async def stream_again() -> None:
+        async for _ in engine.stream():
+            pass
+
+    with pytest.raises(RuntimeError, match="new Engine"):
+        asyncio.run(stream_again())
+
+
+def test_max_depth_none_is_unlimited() -> None:
+    from otakrawl.core import Scheduler
+
+    assert Scheduler(max_depth=None).enqueue(Request("https://site.example/", depth=10**6))
+    assert not Scheduler(max_depth=3).enqueue(Request("https://site.example/", depth=4))
+
+
+def test_a_failing_errback_is_one_error() -> None:
+    def refuse(request: Any) -> Any:
+        raise httpx.ConnectError("refused")
+
+    class Failing(Spider):
+        name = "failing"
+
+        def start_requests(self) -> Any:
+            yield Request("https://site.example/x", errback=self.failed)
+
+        def failed(self, failure: Any) -> None:
+            raise RuntimeError("errback bug")
+
+    _, engine = run_spider(Failing(), FakeFetcher(refuse))
+    assert engine.stats["errors"] == 1
+
+
 def test_malformed_links_are_refused_not_fatal() -> None:
     from otakrawl.core import Response
 

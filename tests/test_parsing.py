@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -211,3 +212,44 @@ def test_a_malformed_base_href_is_ignored() -> None:
     sel = Selector(html, url="https://site.example/a/page")
     assert sel.links() == ["https://site.example/a/intro"]
     assert "(https://site.example/a/intro)" in to_markdown(html, "https://site.example/a/page")
+
+
+# --- adaptive store writes ------------------------------------------------------------------
+
+
+def test_store_serializes_on_the_loop_while_saves_continue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker thread only writes text: it never reads the dict the loop is changing."""
+    path = tmp_path / "store.json"
+    store = AdaptiveStore(path)
+    dumped_in: list[threading.Thread] = []
+    real_dumps = json.dumps
+
+    def spy(*args: object, **kwargs: object) -> str:
+        dumped_in.append(threading.current_thread())
+        return real_dumps(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(json, "dumps", spy)
+
+    async def crawl() -> None:
+        async def engine(n: int) -> None:  # several engines sharing the store, as lookup() runs them
+            for i in range(20):
+                store.save(f"s{n}.example", f".a{i}", {"tag": "p", "n": i})
+                await store.aflush()
+
+        await asyncio.gather(*(engine(n) for n in range(4)))
+        await flush_dirty_stores()
+
+    asyncio.run(crawl())
+    assert dumped_in and all(t is threading.main_thread() for t in dumped_in)
+    saved = json.loads(path.read_text("utf-8"))
+    assert all(len(saved[f"s{n}.example"]) == 20 for n in range(4))
+    assert list(tmp_path.iterdir()) == [path]  # no temp files left behind
+
+
+def test_an_older_snapshot_never_replaces_a_newer_one(tmp_path: Path) -> None:
+    store = AdaptiveStore(tmp_path / "store.json")
+    store._write(2, '{"new": {}}')
+    store._write(1, '{"old": {}}')  # a slower writer finishing last
+    assert json.loads((tmp_path / "store.json").read_text("utf-8")) == {"new": {}}

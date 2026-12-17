@@ -37,9 +37,10 @@ class Engine:
     """Runs one spider to completion.
 
     Args:
-        spider: The spider to run. Its ``custom_settings`` override the keyword arguments below.
+        spider: The spider to run. Its ``custom_settings`` override ``concurrency``,
+            ``max_depth`` and ``max_pages`` below; other keys there are ignored, with a warning.
         concurrency: Number of requests in flight at once.
-        max_depth: Maximum link depth from the start requests.
+        max_depth: Maximum link depth from the start requests (``None`` = unlimited).
         max_pages: Page budget (``None`` = unlimited).
         middlewares: Replaces the default stack. The default is
             ``[HttpCache (if cache_dir), RobotsTxt (if obey_robots), DefaultHeaders, Redirect,
@@ -55,11 +56,11 @@ class Engine:
             crawls whose items a pipeline already writes out, to keep memory flat.
         job_dir: Folder that makes the crawl resumable. If the crawl stops early
             (Ctrl+C, cancellation, an error), its queue and duplicate filter are
-            saved there; the next run with the same folder continues from that
-            point instead of the start requests. A finished crawl clears it.
-            Requests whose callback is not a method of the spider, or whose
-            ``meta`` is not JSON (sets and tuples are saved as lists), cannot be
-            saved. Pages that were being
+            saved there (and every ``checkpoint_interval`` while it runs); the
+            next run with the same folder continues from that point instead of
+            the start requests. A finished crawl clears it. Requests whose
+            callback is not a method of the spider, or whose ``meta`` is not JSON
+            (sets and tuples are saved as lists), cannot be saved. Pages that were being
             processed when the crawl stopped are fetched again on resume, so
             their items may come twice (a ``DedupePipeline`` removes them).
             Pipelines are told they are resumed (``JsonLinesPipeline``
@@ -71,14 +72,24 @@ class Engine:
         progress_interval: Seconds between two INFO log lines on the crawl's
             progress (pages, rate, items, queue); ``None`` for none. The same
             numbers are available any time from :meth:`progress`.
+        checkpoint_interval: With a ``job_dir``, seconds between two saves of the
+            crawl's state while it runs (``None`` for none), so that even a crawl
+            killed outright (power cut, ``kill -9``) resumes from its last
+            checkpoint. Pipelines are flushed first (:meth:`Pipeline.checkpoint`),
+            and requests in flight are saved as still to do.
+
+    An engine runs one crawl: create a new one to crawl again.
     """
+
+    #: The settings a spider's ``custom_settings`` may override.
+    SETTINGS = frozenset({"concurrency", "max_depth", "max_pages"})
 
     def __init__(
         self,
         spider: Spider,
         *,
         concurrency: int = 8,
-        max_depth: int = 3,
+        max_depth: int | None = 3,
         max_pages: int | None = None,
         middlewares: list[BaseMiddleware] | None = None,
         pipelines: list[Pipeline] | None = None,
@@ -88,8 +99,17 @@ class Engine:
         job_dir: str | Path | None = None,
         cache_dir: str | Path | None = None,
         progress_interval: float | None = 60.0,
+        checkpoint_interval: float | None = 60.0,
     ) -> None:
         self.spider = spider
+        unknown = sorted(set(spider.custom_settings) - self.SETTINGS)
+        if unknown:
+            log.warning(
+                "%s: custom_settings %s are not engine settings and are ignored (known: %s)",
+                spider.name,
+                ", ".join(map(repr, unknown)),
+                ", ".join(sorted(self.SETTINGS)),
+            )
         settings = {
             "concurrency": concurrency,
             "max_depth": max_depth,
@@ -125,6 +145,7 @@ class Engine:
         self.fetcher = fetcher or FetcherRouter()
         self.keep_items = keep_items
         self.progress_interval = progress_interval
+        self.checkpoint_interval = checkpoint_interval
         self.job = JobState(job_dir, spider) if job_dir is not None else None
         self.stats: Counter[str] = Counter()
         self.items: list[Item] = []
@@ -133,6 +154,16 @@ class Engine:
         self._in_flight: dict[int, Request] = {}
         self._delayed: dict[asyncio.Task[None], Request] = {}
         self._item_sink: Callable[[Item], Awaitable[None]] | None = None
+        self._ran = False
+        # Items inside the pipelines, and the gate a checkpoint closes to let them drain.
+        self._in_pipelines = 0
+        self._pipelines_idle = asyncio.Event()
+        self._pipelines_open = asyncio.Event()
+        self._pipelines_open.set()
+
+    def _check_unused(self) -> None:
+        if self._ran:
+            raise RuntimeError("This Engine has already run a crawl; create a new Engine to crawl again")
 
     @property
     def _wake(self) -> asyncio.Condition:
@@ -143,8 +174,11 @@ class Engine:
     async def run(self) -> list[Item]:
         """Run the crawl and return every item that survived the pipelines.
 
-        The list is empty with ``keep_items=False``.
+        The list is empty with ``keep_items=False``. An engine runs once:
+        ``RuntimeError`` the second time.
         """
+        self._check_unused()
+        self._ran = True
         self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
         started = finished = False
@@ -162,6 +196,8 @@ class Engine:
             started = True
             if self.progress_interval:
                 background.append(asyncio.create_task(self._report(self.progress_interval)))
+            if self.job is not None and self.checkpoint_interval:
+                background.append(asyncio.create_task(self._checkpoints(self.checkpoint_interval)))
             workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
             try:
                 await asyncio.gather(*workers)
@@ -172,7 +208,7 @@ class Engine:
                 await asyncio.gather(*workers, return_exceptions=True)
             finished = True
         finally:
-            # First: no progress line once the crawl is over.
+            # First: no progress line or checkpoint once the crawl is over.
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
@@ -192,6 +228,7 @@ class Engine:
         """
         if buffer < 1:
             raise ValueError(f"buffer must be at least 1, got {buffer}")
+        self._check_unused()
         # The queue itself is unbounded so that the end-of-crawl marker always fits;
         # the semaphore bounds the items in it.
         queue: asyncio.Queue[Item | None] = asyncio.Queue()
@@ -269,7 +306,7 @@ class Engine:
                 if finished:
                     self.job.clear()
                 else:
-                    pending = [*self._in_flight.values(), *delayed, *self.scheduler.pending()]
+                    pending = self._pending_requests(delayed)
                     states = [p.get_state() for p in self.pipelines]
                     self.job.save(pending, self.scheduler.dupes.seen, self.scheduler.scheduled, states)
                     log.info("Saved %d request(s) to %s to resume later", len(pending), self.job.path)
@@ -297,6 +334,52 @@ class Engine:
                 failed("Saving adaptive-selector fingerprints", exc)
         if error is not None:
             raise error
+
+    def _pending_requests(self, delayed: list[Request] | None = None) -> list[Request]:
+        """Every request not done yet: in flight, waiting to be retried, queued; each once."""
+        if delayed is None:
+            delayed = list(self._delayed.values())
+        everything = [*self._in_flight.values(), *delayed, *self.scheduler.pending()]
+        # A retry whose timer just fired is queued and not yet forgotten by its timer.
+        return list({id(r): r for r in everything}.values())
+
+    async def _checkpoints(self, interval: float) -> None:
+        """Save the crawl's state every ``interval`` seconds until cancelled."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self.checkpoint()
+            except Exception:
+                self.stats["checkpoint_errors"] += 1
+                log.exception("Saving a checkpoint to %s failed", self.job.path if self.job else None)
+
+    async def checkpoint(self) -> int:
+        """Save the crawl's state now, so a crash resumes from here; return the requests saved.
+
+        Items being processed are let through the pipelines first and new ones
+        wait meanwhile, so the pipelines' saved state (what ``DedupePipeline``
+        saw) matches what they wrote out (``JsonLinesPipeline`` flushes in
+        :meth:`Pipeline.checkpoint`). Requests in flight are saved as still to
+        do: their pages are fetched again on resume. ``0`` without a ``job_dir``.
+        """
+        if self.job is None:
+            return 0
+        self._pipelines_open.clear()
+        try:
+            while self._in_pipelines:
+                self._pipelines_idle.clear()
+                await self._pipelines_idle.wait()
+            for p in self.pipelines:
+                await p.checkpoint()
+            # No await from here on: one consistent snapshot.
+            pending = self._pending_requests()
+            states = [p.get_state() for p in self.pipelines]
+            self.job.save(pending, self.scheduler.dupes.seen, self.scheduler.scheduled, states)
+        finally:
+            self._pipelines_open.set()
+        self.stats["checkpoints"] += 1
+        log.debug("Checkpoint: saved %d request(s) to %s", len(pending), self.job.path)
+        return len(pending)
 
     def progress(self) -> dict[str, int]:
         """Where the crawl stands now: pages, items, queued, in flight, retries waiting, errors."""
@@ -368,6 +451,8 @@ class Engine:
             finally:
                 for mw in self.middlewares:
                     mw.release(request)
+                # The site's wait may be shorter now that this request is done: ask again.
+                self.scheduler.recheck(request.url)
             # Not reached on cancellation: the request stays in flight, and is saved with the job.
             self._in_flight.pop(id(request), None)
             self._active -= 1
@@ -393,8 +478,11 @@ class Engine:
                         return
                 if request.errback is None or isinstance(exc, ResponseSkipped):
                     raise
-                self.stats["errors"] += 1
-                await self._run_callback(request.errback, exc)
+                self.stats["errors"] += 1  # the failed fetch; an errback that fails is not another
+                try:
+                    await self._run_callback(request.errback, exc)
+                except Exception as errback_exc:
+                    log.warning("Errback for %s failed: %r", request.url, errback_exc)
                 return
             self.stats["pages"] += 1
         elif request.meta.get("cached"):
@@ -528,23 +616,39 @@ class Engine:
             log.warning("Ignoring callback output of type %s: %.80r", type(output).__name__, output)
             return
         item = output if isinstance(output, Item) else Item(output)
-        for p in self.pipelines:
-            try:
-                processed = await p.process_item(item)
-            except Exception:
-                # One bad item must not cost the rest of the page (CancelledError is not caught).
-                self.stats["pipeline_errors"] += 1
-                log.exception("Pipeline %r failed on %s", p, item.get("url", "an item"))
-                return
-            if processed is None:
-                self.stats["dropped"] += 1
-                return
-            item = processed
+        processed_item = await self._run_pipelines(item)
+        if processed_item is None:
+            return
+        item = processed_item
         if self.keep_items:
             self.items.append(item)
         if self._item_sink is not None:
             await self._item_sink(item)
         self.stats["items"] += 1
+
+    async def _run_pipelines(self, item: Item) -> Item | None:
+        """Pass ``item`` through the pipelines; ``None`` if one dropped it or failed."""
+        while not self._pipelines_open.is_set():  # a checkpoint is being taken
+            await self._pipelines_open.wait()
+        self._in_pipelines += 1
+        try:
+            for p in self.pipelines:
+                try:
+                    processed = await p.process_item(item)
+                except Exception:
+                    # One bad item must not cost the rest of the page (CancelledError is not caught).
+                    self.stats["pipeline_errors"] += 1
+                    log.exception("Pipeline %r failed on %s", p, item.get("url", "an item"))
+                    return None
+                if processed is None:
+                    self.stats["dropped"] += 1
+                    return None
+                item = processed
+            return item
+        finally:
+            self._in_pipelines -= 1
+            if not self._in_pipelines:
+                self._pipelines_idle.set()
 
 
 def crawl(spider: Spider, **engine_kwargs: Any) -> list[Item]:

@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import zlib
 from fnmatch import fnmatchcase
 from typing import Any
-from urllib import robotparser
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -14,6 +12,7 @@ from lxml import etree
 
 from .core.models import canonicalize_url
 from .downloader.middlewares import DEFAULT_USER_AGENT, RobotsTxtMiddleware
+from .downloader.middlewares.robots import RobotRules, read_capped, read_robots_txt
 from .parsing.document import parse_html
 
 log = logging.getLogger(__name__)
@@ -60,20 +59,6 @@ def _gunzip(data: bytes, limit: int) -> bytes | None:
     return out
 
 
-async def read_capped(response: httpx.Response, limit: int) -> tuple[bytes, bool]:
-    """Read at most ``limit`` bytes of a streamed body; the flag is ``True`` if more was left."""
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in response.aiter_bytes():
-        room = limit - size
-        if len(chunk) > room:
-            chunks.append(chunk[:room])
-            return b"".join(chunks), True
-        chunks.append(chunk)
-        size += len(chunk)
-    return b"".join(chunks), False
-
-
 class _Pacer:
     """Spaces requests to the site by at least ``delay`` seconds."""
 
@@ -104,7 +89,7 @@ class _Collector:
         host: str | None,
         include: list[str] | None,
         exclude: list[str] | None,
-        allowed: robotparser.RobotFileParser | None,
+        allowed: RobotRules | None,
         agent: str,
         limit: int,
     ) -> None:
@@ -223,6 +208,15 @@ class _Sitemaps:
         await asyncio.gather(*(self.read(c, depth + 1, child=True) for c in children))
 
 
+async def _robots(client: httpx.AsyncClient, base: str) -> tuple[bool, str]:
+    """Whether robots.txt could be read (RFC 9309: a 4xx means no rules), and its text."""
+    try:
+        status, text = await read_robots_txt(client, base + "/robots.txt")
+    except httpx.HTTPError:
+        return False, ""
+    return not (status == 429 or status >= 500), text
+
+
 async def _page_links(client: httpx.AsyncClient, url: str) -> list[str]:
     """The links of the HTML page at ``url`` (none if it is not a 2xx HTML page)."""
     async with client.stream("GET", url) as page:
@@ -277,28 +271,18 @@ async def map_site(
     base = f"{p.scheme}://{p.netloc}"
     headers = {"User-Agent": user_agent}
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
-        sitemaps = {base + "/sitemap.xml"}
-        robots_text = ""
-        robots_ok = True
-        try:
-            r = await client.get(base + "/robots.txt")
-            if r.status_code == 200:  # a 404 page is HTML, not rules
-                robots_text = r.text
-            elif r.status_code == 429 or r.status_code >= 500:
-                robots_ok = False
-        except httpx.HTTPError:
-            robots_ok = False
-        allowed: robotparser.RobotFileParser | None = None
+        robots_ok, robots_text = await _robots(client, base)
+        rules = RobotRules.parse(robots_text)
+        allowed: RobotRules | None = None
         if obey_robots:
             if not robots_ok:
                 log.warning("robots.txt of %s unreachable: nothing may be mapped", base)
                 return []
-            allowed = robotparser.RobotFileParser(base + "/robots.txt")
-            allowed.parse(RobotsTxtMiddleware.normalize(robots_text, user_agent)[0])
-            crawl_delay = allowed.crawl_delay(user_agent)
+            allowed = rules
+            crawl_delay = RobotsTxtMiddleware(user_agent).crawl_delay_for(rules)
             if crawl_delay:
-                delay = max(delay, float(crawl_delay))
-        sitemaps |= set(re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots_text))
+                delay = max(delay, crawl_delay)
+        sitemaps = {base + "/sitemap.xml", *rules.sitemaps}
 
         found = _Collector(p.hostname, include, exclude, allowed, user_agent, limit)
         pacer = _Pacer(delay)
