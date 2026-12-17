@@ -76,6 +76,10 @@ All notable changes to otakrawl are listed here. The format follows
 ### Added
 
 - `BrowserFetcher(selector_timeout_ms=15_000)`: the wait for `wait_selector`, which was fixed.
+- `FetcherRouter(max_failed_escalations=3)`: an origin where that many escalations in a row did
+  not help (the browser failed or was blocked too) is no longer sent to the browser, so a site
+  that blocks browsers as well no longer costs a render per page. `FetcherRouter.escalates_to(url)`
+  tells whether a URL would still be escalated.
 - `Pipeline.stats`: the engine's stats counter, set before `open()`, for a pipeline to count
   what it does.
 - `CleanTextPipeline(fields=..., exclude=...)` chooses the fields to clean.

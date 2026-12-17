@@ -35,12 +35,14 @@ All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `aw
   `selector_timeout_ms`. If Chromium crashes, the pages it was rendering are retried and the next
   fetch launches a new browser. The request's headers go only with requests to its own origin, never to
   third-party scripts or trackers the page loads.
-- **`FetcherRouter(http=None, browser=None, auto_escalate=True)`**: sends each request to the
+- **`FetcherRouter(http=None, browser=None, auto_escalate=True, max_failed_escalations=3)`**: sends each request to the
   fetcher named in `request.fetcher`. A GET whose HTTP response is an HTML `403`, a `503` that is a
   known bot-challenge page, or a near-empty `2xx` JavaScript shell is fetched again in the browser,
   and `request.meta["escalated"]` is set. A `429` or a plain `503` is never escalated: the polite
   answer is to slow down and retry. Nor is a redirect, which Chromium would follow unchecked. The browser starts only when first
-  needed; if Playwright is not installed, escalation turns itself off.
+  needed; if Playwright is not installed, escalation turns itself off. After
+  `max_failed_escalations` escalations in a row to one origin that did not help (the browser
+  failed or was blocked too), that origin is no longer escalated; a success resets the count.
 
 ## Downloader middlewares
 

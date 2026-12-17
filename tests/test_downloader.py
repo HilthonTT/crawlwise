@@ -94,6 +94,62 @@ def test_redirects_and_error_pages_with_scripts_are_not_escalated(status: int) -
     assert _escalations("text/html", 200, "<script>render()</script>") == 1  # an empty JS shell
 
 
+class FailingBrowser(FakeFetcher):
+    async def fetch(self, request: Request) -> Response:
+        self.requests.append(request)
+        raise RuntimeError("the browser was blocked too")
+
+
+@pytest.mark.parametrize("browser_fails", ["raises", "blocked"])
+def test_an_origin_the_browser_cannot_pass_stops_being_escalated(browser_fails: str) -> None:
+    blocked = FakeFetcher(lambda r: (403, "text/html", "x" * 5000))
+    browser = (
+        FailingBrowser(lambda r: (200, "text/html", ""))
+        if browser_fails == "raises"
+        else FakeFetcher(lambda r: (403, "text/html", "x" * 5000))
+    )
+    router = FetcherRouter(http=blocked, browser=browser, max_failed_escalations=2)
+
+    async def go(*urls: str) -> None:
+        for url in urls:
+            await router.fetch(Request(url))
+
+    asyncio.run(go(*(f"https://wall.example/{i}" for i in range(5))))
+    assert len(browser.requests) == 2  # then the HTTP answer is kept, without a render
+    assert len(blocked.requests) == 5
+    assert not router.escalates_to("https://wall.example/next")
+    assert router.escalates_to("https://other.example/")  # counted per origin
+    asyncio.run(go("https://other.example/"))
+    assert len(browser.requests) == 3
+
+
+def test_a_successful_escalation_resets_the_count() -> None:
+    outcomes = iter([RuntimeError("flaky"), None, RuntimeError("flaky"), RuntimeError("flaky")])
+
+    class Flaky(FakeFetcher):
+        async def fetch(self, request: Request) -> Response:
+            error = next(outcomes)
+            if error is not None:
+                raise error
+            return await super().fetch(request)
+
+    blocked = FakeFetcher(lambda r: (403, "text/html", "x" * 5000))
+    browser = Flaky(lambda r: (200, "text/html", "<p>rendered</p>" * 300))
+    router = FetcherRouter(http=blocked, browser=browser, max_failed_escalations=2)
+
+    async def go() -> list[Response]:
+        return [await router.fetch(Request(f"https://site.example/{i}")) for i in range(4)]
+
+    responses = asyncio.run(go())
+    assert [r.status for r in responses] == [403, 200, 403, 403]
+    assert not router.escalates_to("https://site.example/")  # two failures after the success
+    assert FetcherRouter(http=blocked, browser=browser, max_failed_escalations=None).escalates_to(
+        "https://a.example/"
+    )
+    with pytest.raises(ValueError):
+        FetcherRouter(http=blocked, max_failed_escalations=0)
+
+
 def test_response_headers_are_case_insensitive() -> None:
     r = Response("u", 200, {"content-TYPE": "Application/JSON; charset=utf-8"}, b"{}", Request("u"))
     assert r.header("Content-Type") is not None
