@@ -592,6 +592,26 @@ def test_browser_timeouts_and_network_errors_are_retried(error: Exception, trans
         assert caught.value is error
 
 
+def test_a_missing_wait_selector_is_not_retried() -> None:
+    from otakrawl.exceptions import SelectorNotFound
+
+    class NoSuchElement(FakePage):
+        async def wait_for_selector(self, selector: str, timeout: int) -> None:
+            self.waited = timeout
+            raise PlaywrightTimeout(f"Timeout {timeout}ms exceeded")
+
+    page = NoSuchElement()
+    fetcher = browser_with(page, wait_selector=".chapter", selector_timeout_ms=500)
+    with pytest.raises(SelectorNotFound) as caught:
+        asyncio.run(fetcher.fetch(Request("https://site.example/")))
+    assert caught.value.selector == ".chapter" and isinstance(caught.value.__cause__, PlaywrightTimeout)
+    assert page.waited == 500 and page.closed
+    assert (
+        asyncio.run(RetryMiddleware().process_exception(Request("https://site.example/"), caught.value))
+        is None
+    )
+
+
 def test_a_crash_while_rendering_is_retried() -> None:
     from otakrawl.exceptions import TransientFetchError
 

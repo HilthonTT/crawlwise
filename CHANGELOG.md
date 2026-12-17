@@ -70,9 +70,12 @@ All notable changes to otakrawl are listed here. The format follows
 - `BrowserFetcher` recovers when Chromium crashes or disconnects: the pages it was rendering
   raise `TransientFetchError` and are retried, and the next fetch launches a new browser, where
   before every later fetch failed with "Target closed".
+- A `wait_selector` that never appears raises the new `SelectorNotFound`, which is not retried;
+  it used to count as a timeout and be rendered again up to the retry limit.
 
 ### Added
 
+- `BrowserFetcher(selector_timeout_ms=15_000)`: the wait for `wait_selector`, which was fixed.
 - `Pipeline.stats`: the engine's stats counter, set before `open()`, for a pipeline to count
   what it does.
 - `CleanTextPipeline(fields=..., exclude=...)` chooses the fields to clean.

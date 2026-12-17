@@ -27,6 +27,20 @@ class TransientFetchError(OtakrawlError):
         super().__init__(f"fetching {url} failed: {detail}")
 
 
+class SelectorNotFound(OtakrawlError):
+    """A rendered page never showed the element the fetcher was told to wait for.
+
+    Raised by :class:`~otakrawl.downloader.BrowserFetcher` when its ``wait_selector``
+    does not appear in time. It is not retried: the same page usually renders the same
+    way again. The Playwright timeout is its ``__cause__``.
+    """
+
+    def __init__(self, url: str, selector: str) -> None:
+        self.url = url
+        self.selector = selector
+        super().__init__(f"{url} never showed {selector!r}")
+
+
 class ResponseSkipped(OtakrawlError):
     """A response was deliberately not downloaded in full.
 

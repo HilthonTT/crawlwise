@@ -28,11 +28,12 @@ All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `aw
   longer than `total_timeout` seconds in all (a server sending a trickle of bytes) raises
   `TransientFetchError`, which `RetryMiddleware` retries. Repeated response headers are joined
   with `", "`, except `Set-Cookie`, joined with a newline so that each cookie stays whole.
-- **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000, max_open_pages=4)`**:
+- **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000, max_open_pages=4, selector_timeout_ms=15_000)`**:
   renders pages in headless Chromium through Playwright, at most `max_open_pages` at once. Images,
   media and fonts are skipped by default; `wait_selector` waits for an element before the page
-  counts as ready. If Chromium crashes, the pages it was rendering are retried and the next fetch
-  launches a new browser. The request's headers go only with requests to its own origin, never to
+  counts as ready, and raises `SelectorNotFound` (not retried) if it does not appear within
+  `selector_timeout_ms`. If Chromium crashes, the pages it was rendering are retried and the next
+  fetch launches a new browser. The request's headers go only with requests to its own origin, never to
   third-party scripts or trackers the page loads.
 - **`FetcherRouter(http=None, browser=None, auto_escalate=True)`**: sends each request to the
   fetcher named in `request.fetcher`. A GET whose HTTP response is an HTML `403`, a `503` that is a

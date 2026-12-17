@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 from ..core.models import Request, Response, url_origin
-from ..exceptions import TransientFetchError
+from ..exceptions import SelectorNotFound, TransientFetchError
 from .base import BaseFetcher
 
 log = logging.getLogger(__name__)
@@ -22,14 +22,21 @@ _PERMANENT_NET_ERRORS = (
 )
 
 
+def _from_playwright(exc: BaseException) -> bool:
+    return type(exc).__module__.startswith("playwright")
+
+
+def is_timeout(exc: BaseException) -> bool:
+    """Whether ``exc`` is a timeout, Playwright's own or the built-in one."""
+    return isinstance(exc, TimeoutError) or (_from_playwright(exc) and type(exc).__name__ == "TimeoutError")
+
+
 def is_transient(exc: BaseException) -> bool:
     """Whether a Playwright error may pass on a retry: a timeout or a network failure."""
-    if isinstance(exc, (TimeoutError, ConnectionError)):
+    if is_timeout(exc) or isinstance(exc, ConnectionError):
         return True
-    if not type(exc).__module__.startswith("playwright"):
+    if not _from_playwright(exc):
         return False  # our own bugs are never retried
-    if type(exc).__name__ == "TimeoutError":
-        return True
     message = str(exc)
     return "net::ERR_" in message and not any(e in message for e in _PERMANENT_NET_ERRORS)
 
@@ -44,6 +51,9 @@ class BrowserFetcher(BaseFetcher):
     Args:
         headless: Hide the browser window.
         wait_selector: CSS selector that must appear before the page counts as ready.
+            If it does not appear within ``selector_timeout_ms``, the fetch raises
+            :class:`~otakrawl.exceptions.SelectorNotFound`, which is not retried.
+        selector_timeout_ms: Longest wait for ``wait_selector``.
         block_resources: Skip images, media and fonts, which are never parsed.
         idle_timeout_ms: Longest wait for network traffic to settle after load.
         max_open_pages: Pages rendered at once; more fetches wait for a free one,
@@ -66,11 +76,13 @@ class BrowserFetcher(BaseFetcher):
         block_resources: bool = True,
         idle_timeout_ms: int = 10_000,
         max_open_pages: int = 4,
+        selector_timeout_ms: int = 15_000,
     ) -> None:
         self.headless = headless
         self.wait_selector = wait_selector
         self.block_resources = block_resources
         self.idle_timeout_ms = idle_timeout_ms
+        self.selector_timeout_ms = selector_timeout_ms
         if max_open_pages < 1:
             raise ValueError(f"max_open_pages must be at least 1, got {max_open_pages}")
         self.max_open_pages = max_open_pages
@@ -154,8 +166,16 @@ class BrowserFetcher(BaseFetcher):
                 except Exception:  # Playwright TimeoutError: the page is usable anyway
                     pass
                 if self.wait_selector:
-                    await page.wait_for_selector(self.wait_selector, timeout=15_000)
+                    try:
+                        await page.wait_for_selector(self.wait_selector, timeout=self.selector_timeout_ms)
+                    except Exception as exc:
+                        # The page loaded but lacks the element: a retry would render it the same.
+                        if is_timeout(exc) and browser.is_connected():
+                            raise SelectorNotFound(request.url, self.wait_selector) from exc
+                        raise
                 html = await page.content()
+            except SelectorNotFound:
+                raise
             except Exception as exc:
                 failure = self._failure(exc, request, browser)
                 if failure is exc:
