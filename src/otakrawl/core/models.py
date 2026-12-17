@@ -64,6 +64,20 @@ def url_origin(url: str) -> str:
     return f"{p.scheme.lower()}://{_netloc(p.scheme, p.netloc)}"
 
 
+def join_url(base: str, href: str) -> str:
+    """``urljoin(base, href)``, checked: ``ValueError`` naming ``href`` if the result is malformed.
+
+    ``urljoin`` raises a bare ``ValueError`` on some links found in the wild, such
+    as an unclosed IPv6 bracket (``http://[oops/``), and passes others through.
+    """
+    try:
+        url = urljoin(base, href)
+        _ = urlsplit(url).port  # also checks the host and port
+    except ValueError as exc:
+        raise ValueError(f"cannot follow the malformed link {href!r} (from {base}): {exc}") from exc
+    return url
+
+
 def canonicalize_url(url: str) -> str:
     """Normalise a URL so that equivalent URLs compare equal.
 
@@ -122,9 +136,12 @@ class Request:
         return hashlib.sha1(raw).hexdigest()
 
     def follow(self, href: str, callback: Callable[..., Any] | None = None, **kwargs: Any) -> Request:
-        """Return a request for a link on this page, one level deeper."""
+        """Return a request for a link on this page, one level deeper.
+
+        Raises ``ValueError`` (naming ``href``) if the link is malformed.
+        """
         return Request(
-            url=urljoin(self.url, href),
+            url=join_url(self.url, href),
             callback=callback or self.callback,
             errback=kwargs.pop("errback", self.errback),
             depth=self.depth + 1,
@@ -200,11 +217,16 @@ class Response:
 
     def follow(self, href: str, callback: Callable[..., Any] | None = None, **kwargs: Any) -> Request:
         """Follow a link, resolved as a browser would: against the page's ``<base href>``
-        if it is an HTML page that has one, else against the final URL (after redirects)."""
-        # An absolute link needs no base: no reason to parse the page for one.
-        relative = not urlsplit(href.strip()).scheme
+        if it is an HTML page that has one, else against the final URL (after redirects).
+
+        Raises ``ValueError`` (naming ``href``) if the link is malformed."""
+        try:
+            # An absolute link needs no base: no reason to parse the page for one.
+            relative = not urlsplit(href.strip()).scheme
+        except ValueError:
+            relative = False  # join_url below says what is wrong with it
         base = self.selector.base_url if relative and self.is_html else self.url
-        return self.request.follow(urljoin(base, href), callback=callback, **kwargs)
+        return self.request.follow(join_url(base, href), callback=callback, **kwargs)
 
 
 class Item(dict):

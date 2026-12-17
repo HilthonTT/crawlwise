@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from urllib import robotparser
 from urllib.parse import urlsplit, urlunsplit
 
@@ -12,6 +13,23 @@ from .base import BaseMiddleware
 from .headers import DEFAULT_USER_AGENT
 
 log = logging.getLogger(__name__)
+
+
+@dataclass
+class _Site:
+    """What is known of one site's robots.txt."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    rules: robotparser.RobotFileParser | None = None
+    signals: dict[str, str] = field(default_factory=dict)
+    #: Loop time at which robots.txt is fetched again.
+    expires: float = 0.0
+    #: Disallowed because robots.txt could not be read, retries used up.
+    unreachable: bool = False
+    #: Failed attempts in a row to read robots.txt.
+    failures: int = 0
+    #: While requests are held back after a failure: loop time of the next attempt.
+    retry_at: float | None = None
 
 
 class RobotsTxtMiddleware(BaseMiddleware):
@@ -29,29 +47,40 @@ class RobotsTxtMiddleware(BaseMiddleware):
 
     Availability follows RFC 9309: a robots.txt answering 4xx (other than 429)
     means there are no rules, so everything is allowed. A 5xx, a 429 or a network
-    error means the site cannot say what it allows, so everything is disallowed
-    (with ``meta["robots_unreachable"] = True``) and robots.txt is asked for again
-    after ``unreachable_retry`` seconds. A robots.txt that was read is asked for
-    again after ``max_age`` seconds (RFC 9309 asks for no more than 24 hours), so
-    a long crawl follows rules that change while it runs.
+    error may pass: requests to that site are held back (through :meth:`ready_in`,
+    so workers serve other sites meanwhile) and robots.txt is asked for again
+    after ``robots_retry_delay`` seconds, doubling each time, up to
+    ``robots_retries`` times. If it still cannot be read, the site cannot say
+    what it allows, so everything is disallowed (with
+    ``meta["robots_unreachable"] = True``) and robots.txt is asked for again after
+    ``unreachable_retry`` seconds. A robots.txt that was read is asked for again
+    after ``max_age`` seconds (RFC 9309 asks for no more than 24 hours), so a long
+    crawl follows rules that change while it runs; if that fails for a passing
+    reason, the copy already read stays in use during the retries.
 
     Args:
         agent: User-Agent whose rules apply. ``"*"`` follows only the ``*`` group.
         unreachable_retry: Seconds before re-fetching a robots.txt that could not be read.
         max_age: Seconds a robots.txt that was read is trusted before it is fetched again.
+        robots_retries: Times robots.txt is asked for again after a passing failure
+            before the site is disallowed; ``0`` disallows it at once.
+        robots_retry_delay: Seconds before the first of those retries.
     """
 
-    def __init__(self, agent: str = "*", unreachable_retry: float = 300.0, max_age: float = 86400.0) -> None:
+    def __init__(
+        self,
+        agent: str = "*",
+        unreachable_retry: float = 300.0,
+        max_age: float = 86400.0,
+        robots_retries: int = 3,
+        robots_retry_delay: float = 5.0,
+    ) -> None:
         self.agent = agent
         self.unreachable_retry = unreachable_retry
         self.max_age = max_age
-        self._cache: dict[str, robotparser.RobotFileParser] = {}
-        #: Loop time at which each site's robots.txt is fetched again.
-        self._expires: dict[str, float] = {}
-        #: Sites whose robots.txt could not be read the last time it was asked for.
-        self._unreachable_sites: set[str] = set()
-        self._signals: dict[str, dict[str, str]] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self.robots_retries = robots_retries
+        self.robots_retry_delay = robots_retry_delay
+        self._sites: dict[str, _Site] = {}
         self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
@@ -69,43 +98,92 @@ class RobotsTxtMiddleware(BaseMiddleware):
             await self._client.aclose()
             self._client = None
 
-    async def _parser_for(self, url: str) -> robotparser.RobotFileParser:
-        site = url_origin(url)
-        async with self._locks.setdefault(site, asyncio.Lock()):
-            now = asyncio.get_running_loop().time()
-            if site not in self._cache or self._expires.get(site, float("inf")) <= now:
-                self._cache[site] = await self._download(site)
-        return self._cache[site]
+    def _state(self, site: str) -> _Site:
+        """The state of ``site``, created if needed."""
+        state = self._sites.get(site)
+        if state is None:
+            state = self._sites[site] = _Site()
+        return state
 
-    async def _download(self, site: str) -> robotparser.RobotFileParser:
+    def ready_in(self, request: Request) -> float:
+        """Seconds before robots.txt of the request's site is asked for again, while
+        requests to it are held back after a failure; else ``0``."""
+        state = self._sites.get(url_origin(request.url))
+        if state is None or state.retry_at is None or self._stale_copy(state):
+            return 0.0
+        return state.retry_at - asyncio.get_running_loop().time()
+
+    @staticmethod
+    def _stale_copy(state: _Site) -> bool:
+        """Whether rules read earlier stand in while robots.txt cannot be read again."""
+        return state.rules is not None and not state.unreachable
+
+    async def _site_for(self, url: str) -> _Site:
+        """The state of the site of ``url`` with rules to apply, after any wait for a retry."""
+        site = url_origin(url)
+        loop = asyncio.get_running_loop()
+        while True:
+            state = self._state(site)
+            async with state.lock:
+                now = loop.time()
+                if state.rules is not None and state.expires > now:
+                    return state
+                if state.retry_at is None or state.retry_at <= now:
+                    await self._download(site, state)
+                    if state.retry_at is None:  # read, or given up on
+                        return state
+                if self._stale_copy(state):
+                    return state
+                wait = (state.retry_at or now) - loop.time()
+            # Outside the lock: the requests that wait for this site wake up together.
+            await asyncio.sleep(max(wait, 0.0))
+
+    async def _download(self, site: str, state: _Site) -> None:
         url = urlunsplit((*urlsplit(site)[:2], "/robots.txt", "", ""))
-        rp = robotparser.RobotFileParser(url)
-        self._unreachable_sites.discard(site)
-        self._expires[site] = asyncio.get_running_loop().time() + self.max_age
         try:
             r = await self._http().get(url)
         except httpx.HTTPError as exc:
-            return self._unreachable(site, rp, repr(exc))
+            self._failed(site, state, repr(exc))
+            return
         if r.status_code == 429 or r.status_code >= 500:
-            return self._unreachable(site, rp, f"HTTP {r.status_code}")
+            self._failed(site, state, f"HTTP {r.status_code}")
+            return
         text = r.text if r.status_code == 200 else ""  # other 4xx: no rules, allow all
-        lines, self._signals[site] = self.normalize(text, self.agent)
+        lines, state.signals = self.normalize(text, self.agent)
+        rp = robotparser.RobotFileParser(url)
         rp.parse(lines)
-        return rp
+        state.rules = rp
+        state.unreachable, state.failures, state.retry_at = False, 0, None
+        state.expires = asyncio.get_running_loop().time() + self.max_age
 
-    def _unreachable(
-        self, site: str, rp: robotparser.RobotFileParser, why: str
-    ) -> robotparser.RobotFileParser:
+    def _failed(self, site: str, state: _Site, why: str) -> None:
+        now = asyncio.get_running_loop().time()
+        state.failures += 1
+        if state.failures <= self.robots_retries:
+            wait = self.robots_retry_delay * 2 ** (state.failures - 1)
+            state.retry_at = now + wait
+            log.info(
+                "robots.txt of %s unreachable (%s): asking again in %.0f s (retry %d of %d)",
+                site,
+                why,
+                wait,
+                state.failures,
+                self.robots_retries,
+            )
+            return
         log.warning("robots.txt of %s unreachable (%s): disallowing the site for now", site, why)
+        rp = robotparser.RobotFileParser()
         rp.parse(["User-agent: *", "Disallow: /"])
-        self._signals[site] = {}
-        self._unreachable_sites.add(site)
-        self._expires[site] = asyncio.get_running_loop().time() + self.unreachable_retry
-        return rp
+        state.rules = rp
+        state.signals = {}
+        state.unreachable = True
+        state.retry_at = None
+        state.expires = now + self.unreachable_retry
 
     def is_unreachable(self, url: str) -> bool:
         """Whether the site of ``url`` is disallowed because its robots.txt could not be read."""
-        return url_origin(url) in self._unreachable_sites
+        state = self._sites.get(url_origin(url))
+        return state is not None and state.unreachable
 
     @staticmethod
     def normalize(text: str, agent: str = "*") -> tuple[list[str], dict[str, str]]:
@@ -182,17 +260,19 @@ class RobotsTxtMiddleware(BaseMiddleware):
 
     def signals_for(self, url: str) -> dict[str, str]:
         """Content signals of the site of ``url`` (empty until its robots.txt was read)."""
-        return self._signals.get(url_origin(url), {})
+        state = self._sites.get(url_origin(url))
+        return state.signals if state is not None else {}
 
     async def process_request(self, request: Request) -> Response | None:
-        rp = await self._parser_for(request.url)
-        signals = self.signals_for(request.url)
-        if signals:
-            request.meta["content_signal"] = signals
-        if rp.can_fetch(self.agent, request.url):
-            request.meta["crawl_delay"] = self.crawl_delay_for(rp)
+        state = await self._site_for(request.url)
+        rules = state.rules
+        assert rules is not None  # _site_for returns only a site with rules
+        if state.signals:
+            request.meta["content_signal"] = state.signals
+        if rules.can_fetch(self.agent, request.url):
+            request.meta["crawl_delay"] = self.crawl_delay_for(rules)
             return None
         request.meta["robots_blocked"] = True
-        if self.is_unreachable(request.url):
+        if state.unreachable:
             request.meta["robots_unreachable"] = True
         return Response(url=request.url, status=403, headers={}, body=b"", request=request)

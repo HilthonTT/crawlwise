@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin
 
 from lxml.html import HtmlElement
 
-from .document import document_base, parse_html
+from .document import document_base, join_url, parse_html
 
 #: Never useful to a reader or a model.
 DROP_TAGS = frozenset({"script", "style", "noscript", "svg", "iframe", "form", "button", "template"})
@@ -162,12 +161,14 @@ def _render(el: HtmlElement, base: str, list_depth: int = 0) -> str:
         href = el.get("href", "").strip()
         if not text or not href or href.lower().startswith("javascript:"):
             return text
-        return f"[{text}]({urljoin(base, href)})"
+        url = join_url(base, href)
+        return f"[{text}]({url})" if url is not None else text  # a malformed link stays plain text
     if tag == "img":
         src = el.get("src", "")
         if not src or src.startswith("data:"):  # inline images can be megabytes of base64
             return el.get("alt", "")
-        return f"![{el.get('alt', '')}]({urljoin(base, src)})"
+        url = join_url(base, src)
+        return f"![{el.get('alt', '')}]({url})" if url is not None else el.get("alt", "")
     if tag in {"ul", "ol"}:
         return _render_list(el, tag, base, list_depth)
     if tag == "table":

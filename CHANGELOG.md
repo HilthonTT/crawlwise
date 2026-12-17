@@ -8,6 +8,34 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Fixed
 
+- A malformed link (such as `http://[oops/`) no longer fails the page it is on:
+  `Selector.links()`, `to_markdown()` and the default `Spider.parse` skip it, `from_structured()`
+  leaves the cover URL out, and the scheduler refuses a request whose URL cannot be parsed
+  (`invalid_urls` in the stats). `Request.follow()` and `Response.follow()` raise a
+  `ValueError` that names the link.
+- `HttpCacheMiddleware(vary=...)` stores a response under the key it was looked up with, so a
+  header that `DefaultHeadersMiddleware` fills in later (`Accept-Language`) no longer makes every
+  lookup miss. A failed cache write (a full disk) is logged and the page kept, two writes of one
+  entry no longer share a temporary file, and expired entries are deleted when found.
+- `map_site`: sitemaps are read whatever their XML namespace (none, an `https://` variant,
+  Google's 0.84), each is fetched once even when an index lists itself, sitemaps an index lists
+  on another host are skipped, a sitemap or `.gz` over 50 MB uncompressed is skipped, the start
+  page is read up to 10 MB, and its links are taken only if it is a `2xx` HTML page.
+- `FetcherRouter` no longer escalates a redirect to the browser, which would follow it past
+  `allowed_domains` and robots.txt, nor an error page that holds scripts: the JavaScript-shell
+  check applies to `2xx` pages only.
+- `BrowserFetcher` sends the request's headers (`Authorization`, `Cookie`...) only with the
+  page's requests to its own origin, no longer to the third-party scripts, images and trackers it
+  loads.
+- `DedupePipeline(keys=...)` lets an item that lacks a key (or has it as `None`) through, counted
+  as `dedupe_missing_keys` in the stats; before, all such items looked alike and only the first
+  was kept.
+- A crawl that stops waits for its workers, progress reporter and retry timers to unwind before
+  middlewares and pipelines are closed under them.
+- Sets, frozensets and tuples in `meta` (such as `meta["handle_statuses"]`) are saved with a
+  resumable job as lists, instead of making the request unsaveable; a request that still cannot be
+  saved is logged with its URL and the reason.
+- `lookup(sources="jikan")` takes a single source name; before, it was read letter by letter.
 - robots.txt `Crawl-delay` and `Request-rate` are honoured during crawls: `RobotsTxtMiddleware`
   puts the delay in `meta["crawl_delay"]` and `AutoThrottleMiddleware` never goes faster.
 - robots.txt is fetched again after `RobotsTxtMiddleware(max_age=86400.0)` seconds, as RFC 9309
@@ -25,6 +53,10 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Added
 
+- `Pipeline.stats`: the engine's stats counter, set before `open()`, for a pipeline to count
+  what it does.
+- `CleanTextPipeline(fields=..., exclude=...)` chooses the fields to clean.
+- `RobotsTxtMiddleware(robots_retries=3, robots_retry_delay=5.0)` (see Changed).
 - `Request(errback=...)`: called with the error response after the last retry, a robots.txt
   block, or the exception of a failed fetch. Saved with resumable jobs like callbacks.
 - `Spider.handle_statuses` and `meta["handle_statuses"]`: error statuses whose responses still
@@ -84,6 +116,18 @@ All notable changes to otakrawl are listed here. The format follows
 
 ### Changed
 
+- **A robots.txt that fails for a passing reason (a `5xx`, a `429`, a network error) no longer
+  blocks its site at once:** the site's requests are held back (workers serve other sites
+  meanwhile) while robots.txt is asked for again after 5, 10 and 20 seconds, so they can wait
+  about 35 s; only then is the site disallowed for `unreachable_retry` seconds. Before, the first
+  failure answered every request with a fake `403` for 300 s. Rules read earlier stay in use while
+  a refresh fails.
+- **`FetcherRouter` no longer escalates a plain `503` to the browser**: only a `503` that is a known
+  bot-challenge page (Cloudflare, DDoS-Guard, Imperva, Sucuri) is. An overloaded server is left to
+  `RetryMiddleware`.
+- **`CleanTextPipeline` keeps the line structure**: it tidies spaces within lines and collapses runs
+  of blank lines, so Markdown and multi-line text stay readable; before, every string became one
+  line. Strings inside lists and dicts are cleaned too.
 - `HttpFetcher` no longer follows redirects unless given `follow_redirects=True`. A custom
   `middlewares` stack needs a `RedirectMiddleware` to follow them; without one, `3xx` responses
   go to the callbacks.

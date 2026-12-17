@@ -18,7 +18,7 @@ class RequireTitle(Pipeline):
 
 
 pipelines = [
-    CleanTextPipeline(),               # collapse whitespace in every string field
+    CleanTextPipeline(),               # tidy whitespace in string fields, keeping line breaks
     RequireTitle(),
     DedupePipeline(keys=["url"]),      # drop repeats; without keys, compares whole items
     JsonLinesPipeline("posts.jsonl"),  # one JSON object per line, written in batches off the event loop

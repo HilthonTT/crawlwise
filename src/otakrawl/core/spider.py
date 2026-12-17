@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
 from .models import Item, Request, Response
+
+log = logging.getLogger(__name__)
 
 
 class Spider:
@@ -78,4 +81,7 @@ class Spider:
         yield item
 
         for url in response.selector.links():
-            yield response.follow(url)
+            try:
+                yield response.follow(url)
+            except ValueError as exc:  # one malformed link must not cost the rest of the page
+                log.debug("%s", exc)

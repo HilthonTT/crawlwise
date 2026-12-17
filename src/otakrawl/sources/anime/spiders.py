@@ -497,7 +497,7 @@ async def _run_source(source: str, engine: Engine) -> list[MediaRecord]:
 async def lookup(
     search: str,
     kind: str = "anime",
-    sources: Iterable[str] | None = None,
+    sources: str | Iterable[str] | None = None,
     pages: int = 1,
     **engine_kwargs: Any,
 ) -> list[MediaRecord]:
@@ -510,6 +510,8 @@ async def lookup(
     kind = _choice("kind", kind, KINDS)
     if sources is None:
         sources = ("anilist", "jikan") + (("mangadex",) if kind == "manga" else ())
+    elif isinstance(sources, str):  # one source, not its letters
+        sources = (sources,)
     chosen = list(dict.fromkeys(sources))  # each source once, in the given order
     unknown = set(chosen) - set(SOURCES)
     if unknown:

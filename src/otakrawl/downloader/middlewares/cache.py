@@ -4,14 +4,18 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import time
+import uuid
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from ...core.models import Request, Response, get_header
 from .base import BaseMiddleware
+
+log = logging.getLogger(__name__)
 
 
 class HttpCacheMiddleware(BaseMiddleware):
@@ -25,6 +29,12 @@ class HttpCacheMiddleware(BaseMiddleware):
     Entries are keyed by :attr:`Request.fingerprint` (method, canonical URL and
     body), plus the request headers named in ``vary``. Files are read and written
     in a worker thread, so the event loop never waits on the disk.
+
+    The key is computed once, when the request is first seen, and the response is
+    stored under that same key, so headers that later middlewares fill in (such
+    as :class:`DefaultHeadersMiddleware`'s ``Accept-Language``) never make the
+    entry written differ from the one looked up. An entry found expired is
+    deleted. A failed write is logged and the response is still delivered.
 
     Requests that carry an ``Authorization`` or ``Cookie`` header are not cached
     unless ``cache_private`` is set, so logged-in pages stay off the disk. Only
@@ -53,6 +63,8 @@ class HttpCacheMiddleware(BaseMiddleware):
         self.statuses = frozenset(statuses) if statuses is not None else None
         self.vary = tuple(sorted({name.lower() for name in vary}))
         self.cache_private = cache_private
+        #: Entry path of each request seen by process_request, by id, until released.
+        self._paths: dict[int, Path] = {}
 
     def path_for(self, request: Request) -> Path:
         key = request.fingerprint
@@ -77,21 +89,41 @@ class HttpCacheMiddleware(BaseMiddleware):
             return None
         if not isinstance(entry, dict):
             return None
-        if self.expiration and time.time() - float(entry.get("time", 0)) > self.expiration:
+        try:
+            stored = float(entry.get("time", 0))
+        except (TypeError, ValueError):
+            stored = 0.0
+        if self.expiration and time.time() - stored > self.expiration:
+            try:
+                path.unlink(missing_ok=True)  # it would never be served again
+            except OSError:
+                pass
             return None
         return entry
 
     @staticmethod
     def _write(path: Path, entry: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(entry), "utf-8")
-        os.replace(tmp, path)  # atomic: a reader never sees half an entry
+        # One temporary file per write: two workers may store the same entry at once.
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_text(json.dumps(entry), "utf-8")
+            os.replace(tmp, path)  # atomic: a reader never sees half an entry
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    def release(self, request: Request) -> None:
+        self._paths.pop(id(request), None)
 
     async def process_request(self, request: Request) -> Response | None:
         if self._private(request):
             return None
-        entry = await asyncio.to_thread(self._read, self.path_for(request))
+        path = self._paths[id(request)] = self.path_for(request)
+        entry = await asyncio.to_thread(self._read, path)
         if entry is None:
             return None
         try:
@@ -105,10 +137,13 @@ class HttpCacheMiddleware(BaseMiddleware):
             )
         except (KeyError, TypeError, ValueError):
             return None  # an entry from an older or damaged cache: fetch again
+        self._paths.pop(id(request), None)  # a hit is not stored again
         request.meta["cached"] = True
         return response
 
     async def process_response(self, request: Request, response: Response) -> Response | Request:
+        # The key the request was looked up under, before later middlewares added headers.
+        path = self._paths.pop(id(request), None)
         if request.meta.get("cached") or self._private(request) or not self._cacheable(response.status):
             return response
         entry = {
@@ -118,5 +153,9 @@ class HttpCacheMiddleware(BaseMiddleware):
             "headers": response.headers,
             "body": base64.b64encode(response.body).decode("ascii"),
         }
-        await asyncio.to_thread(self._write, self.path_for(request), entry)
+        path = path or self.path_for(request)
+        try:
+            await asyncio.to_thread(self._write, path, entry)
+        except OSError as exc:  # a full or read-only disk must not cost the page
+            log.warning("Could not cache %s in %s: %r", request.url, path, exc)
         return response

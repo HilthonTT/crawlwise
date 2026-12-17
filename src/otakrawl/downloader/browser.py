@@ -4,7 +4,7 @@ import asyncio
 import time
 from typing import Any
 
-from ..core.models import Request, Response
+from ..core.models import Request, Response, url_origin
 from ..exceptions import TransientFetchError
 from .base import BaseFetcher
 
@@ -43,6 +43,11 @@ class BrowserFetcher(BaseFetcher):
         wait_selector: CSS selector that must appear before the page counts as ready.
         block_resources: Skip images, media and fonts, which are never parsed.
         idle_timeout_ms: Longest wait for network traffic to settle after load.
+
+    The request's headers (``Authorization``, ``Cookie``...) are sent only with the
+    requests the page makes to the request's own origin (the page itself, its
+    same-site API calls), never to third-party scripts, images or trackers.
+    Redirects of the page are followed inside Chromium, unchecked by the engine.
     """
 
     def __init__(
@@ -90,20 +95,31 @@ class BrowserFetcher(BaseFetcher):
         if request.method.upper() != "GET":
             raise ValueError(f"BrowserFetcher only supports GET, got {request.method} for {request.url}")
         await self._ensure_started()
+        return await self._render(request)
+
+    def _router(self, request: Request) -> Any:
+        """Route handler: drops unneeded resources, adds the request's headers on its origin."""
+        origin = url_origin(request.url)
+        # Lower-cased, so that they replace the browser's own (header names ignore case).
+        extra = {k.lower(): v for k, v in request.headers.items()}
+
+        async def handle(route: Any) -> None:
+            sub = route.request
+            if self.block_resources and sub.resource_type in {"image", "media", "font"}:
+                await route.abort()
+            elif extra and url_origin(sub.url) == origin:
+                await route.continue_(headers={**sub.headers, **extra})
+            else:
+                await route.continue_()
+
+        return handle
+
+    async def _render(self, request: Request) -> Response:
         start = time.perf_counter()
         page = await self._context.new_page()
         try:
-            if self.block_resources:
-                await page.route(
-                    "**/*",
-                    lambda route: (
-                        route.abort()
-                        if route.request.resource_type in {"image", "media", "font"}
-                        else route.continue_()
-                    ),
-                )
-            if request.headers:
-                await page.set_extra_http_headers(request.headers)
+            if self.block_resources or request.headers:
+                await page.route("**/*", self._router(request))
             try:
                 pw_resp = await page.goto(request.url, wait_until="domcontentloaded")
                 # "networkidle" never happens on pages with live updates; cap the wait.

@@ -188,3 +188,26 @@ def test_response_follow_uses_base_href_for_html_only() -> None:
     assert html.follow("https://other.example/x").url == "https://other.example/x"
     api = response('{"next": "intro"}', "application/json")
     assert api.follow("intro").url == "https://site.example/a/intro"
+
+
+# --- malformed links ------------------------------------------------------------------------
+
+_BAD = "http://[oops/"  # urljoin / urlsplit raise ValueError("Invalid IPv6 URL")
+
+
+def test_links_skip_a_malformed_href() -> None:
+    html = f'<a href="{_BAD}">bad</a><a href="/ok">ok</a>'
+    assert Selector(html, url="https://site.example/").links() == ["https://site.example/ok"]
+
+
+def test_markdown_renders_a_malformed_link_as_plain_text() -> None:
+    html = f'<main><p><a href="{_BAD}">bad</a> <img src="{_BAD}" alt="pic"> <a href="/ok">ok</a></p></main>'
+    md = to_markdown(html, "https://site.example/")
+    assert "bad pic [ok](https://site.example/ok)" in md and "oops" not in md
+
+
+def test_a_malformed_base_href_is_ignored() -> None:
+    html = f"<html><head><base href='{_BAD}'></head><body><a href='intro'>x</a></body></html>"
+    sel = Selector(html, url="https://site.example/a/page")
+    assert sel.links() == ["https://site.example/a/intro"]
+    assert "(https://site.example/a/intro)" in to_markdown(html, "https://site.example/a/page")

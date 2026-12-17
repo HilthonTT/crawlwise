@@ -64,19 +64,34 @@ def test_content_signals_follow_the_matching_group() -> None:
     assert other == {"ai-train": "no", "search": "yes"}
 
 
-def _escalations(content_type: str) -> int:
+def _escalations(content_type: str, status: int = 403, body: str = "x" * 5000) -> int:
     browser = FakeFetcher(lambda r: (200, "text/html", "<p>rendered</p>"))
-    blocked = FakeFetcher(lambda r: (503, content_type, "x" * 5000))
+    blocked = FakeFetcher(lambda r: (status, content_type, body))
     asyncio.run(FetcherRouter(http=blocked, browser=browser).fetch(Request("https://api.example/x")))
     return len(browser.requests)
 
 
 def test_json_errors_are_not_sent_to_the_browser() -> None:
     assert _escalations("application/json") == 0
+    assert _escalations("application/json", 503) == 0
 
 
 def test_blocked_html_is_escalated() -> None:
     assert _escalations("text/html; charset=utf-8") == 1
+
+
+def test_an_overloaded_server_is_not_escalated_but_a_challenge_is() -> None:
+    # A plain 503 is a busy server: Retry tries again later, a browser would only add load.
+    assert _escalations("text/html", 503) == 0
+    challenge = "<title>Just a moment...</title><script src='/cdn-cgi/challenge-platform/x.js'></script>"
+    assert _escalations("text/html", 503, challenge) == 1
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 404])
+def test_redirects_and_error_pages_with_scripts_are_not_escalated(status: int) -> None:
+    # Chromium would follow the redirect itself, past robots.txt and allowed_domains.
+    assert _escalations("text/html", status, "<script>location='https://elsewhere.example/'</script>") == 0
+    assert _escalations("text/html", 200, "<script>render()</script>") == 1  # an empty JS shell
 
 
 def test_response_headers_are_case_insensitive() -> None:
@@ -140,7 +155,7 @@ def _ask(mw: RobotsTxtMiddleware, *urls: str) -> list[Response | None]:
 @pytest.mark.parametrize("status", [500, 503, 429])
 def test_robots_server_errors_disallow_everything(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     _robots(monkeypatch, lambda r: httpx.Response(status))
-    [blocked] = _ask(RobotsTxtMiddleware(), "https://site.example/page")
+    [blocked] = _ask(RobotsTxtMiddleware(robots_retries=0), "https://site.example/page")
     assert blocked is not None and blocked.status == 403
     assert blocked.request.meta["robots_unreachable"] is True
 
@@ -150,7 +165,7 @@ def test_robots_network_error_disallows_everything(monkeypatch: pytest.MonkeyPat
         raise httpx.ConnectError("refused", request=request)
 
     _robots(monkeypatch, refuse)
-    [blocked] = _ask(RobotsTxtMiddleware(), "https://site.example/page")
+    [blocked] = _ask(RobotsTxtMiddleware(robots_retries=0), "https://site.example/page")
     assert blocked is not None and blocked.request.meta["robots_unreachable"] is True
 
 
@@ -163,7 +178,7 @@ def test_robots_client_errors_allow_everything(monkeypatch: pytest.MonkeyPatch, 
 def test_unreachable_robots_is_asked_again_later(monkeypatch: pytest.MonkeyPatch) -> None:
     answers = iter([httpx.Response(503), httpx.Response(200, text="User-agent: *\nDisallow:\n")])
     seen = _robots(monkeypatch, lambda r: next(answers))
-    mw = RobotsTxtMiddleware(unreachable_retry=0)
+    mw = RobotsTxtMiddleware(unreachable_retry=0, robots_retries=0)
     first, second = _ask(mw, "https://site.example/a", "https://site.example/b")
     assert first is not None and second is None
     assert len(seen) == 2
@@ -392,14 +407,12 @@ class FakePage:
     def __init__(self) -> None:
         self.url = ""
         self.routes: list[str] = []
-        self.headers: dict[str, str] = {}
+        self.handler: Any = None
         self.closed = False
 
     async def route(self, pattern: str, handler: Any) -> None:
         self.routes.append(pattern)
-
-    async def set_extra_http_headers(self, headers: dict[str, str]) -> None:
-        self.headers = headers
+        self.handler = handler
 
     async def goto(self, url: str, wait_until: str) -> Any:
         self.url = url + "#rendered"
@@ -458,8 +471,52 @@ def test_browser_fetcher_renders_a_page() -> None:
     assert response.header("content-type") == "text/html; charset=utf-8"  # the DOM, re-encoded
     assert response.header("x-served-by") == "edge"
     assert "ナルト" in response.text
-    assert page.routes == ["**/*"] and page.headers == {"X-Test": "1"} and page.closed
+    assert page.routes == ["**/*"] and page.closed
     assert fetcher._context is None and fetcher._pw is None
+
+
+class FakeRoute:
+    """A request of the page, as Playwright's route handler sees it."""
+
+    def __init__(self, url: str, resource_type: str = "script") -> None:
+        class Sub:
+            pass
+
+        self.request = Sub()
+        self.request.url = url  # type: ignore[attr-defined]
+        self.request.resource_type = resource_type  # type: ignore[attr-defined]
+        self.request.headers = {"user-agent": "Chromium", "accept": "*/*"}  # type: ignore[attr-defined]
+        self.outcome: Any = None
+
+    async def abort(self) -> None:
+        self.outcome = "aborted"
+
+    async def continue_(self, headers: dict[str, str] | None = None) -> None:
+        self.outcome = headers
+
+
+def test_browser_sends_request_headers_only_to_their_own_origin() -> None:
+    page = FakePage()
+    fetcher = browser_with(page)
+    secret = {"Authorization": "Bearer t", "User-Agent": "Me/1.0"}
+    asyncio.run(fetcher.fetch(Request("https://site.example/page", headers=secret)))
+    routes = {
+        "own": FakeRoute("https://site.example/page", "document"),
+        "own_api": FakeRoute("https://site.example/api/x", "fetch"),
+        "tracker": FakeRoute("https://tracker.example/t.js"),
+        "other_port": FakeRoute("https://site.example:8443/x"),
+        "image": FakeRoute("https://site.example/logo.png", "image"),
+    }
+
+    async def route_all() -> None:
+        for route in routes.values():
+            await page.handler(route)
+
+    asyncio.run(route_all())
+    expected = {"user-agent": "Me/1.0", "accept": "*/*", "authorization": "Bearer t"}
+    assert routes["own"].outcome == expected and routes["own_api"].outcome == expected
+    assert routes["tracker"].outcome is None and routes["other_port"].outcome is None  # unchanged
+    assert routes["image"].outcome == "aborted"
 
 
 class PlaywrightError(Exception):
@@ -690,3 +747,134 @@ def test_every_redirect_hop_is_checked_like_a_link(monkeypatch: pytest.MonkeyPat
     assert engine.stats["redirects"] == 3  # old -> new, moved-private -> private/x, loop-a -> loop-b
     assert engine.stats["redirects_dropped"] == 2  # off-site, and the way back to loop-a
     assert engine.stats["robots_blocked"] == 1
+
+
+# --- robots.txt: passing failures, wildcards, size, memory ---------------------------------
+
+
+def test_robots_failure_holds_requests_back_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: Any = iter(
+        [
+            httpx.Response(503),
+            httpx.ReadTimeout("slow"),
+            httpx.Response(200, text="User-agent: *\nDisallow: /x\n"),
+        ]
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    seen = _robots(monkeypatch, answer)
+    mw = RobotsTxtMiddleware(robots_retry_delay=0.05)
+
+    async def go() -> tuple[list[Response | None], float, float]:
+        try:
+            first = asyncio.create_task(mw.process_request(Request("https://site.example/a")))
+            await asyncio.sleep(0.01)  # robots.txt failed once: the site's requests wait
+            held, other = (
+                mw.ready_in(Request("https://site.example/b")),
+                mw.ready_in(Request("https://else.example/")),
+            )
+            results = [await first, await mw.process_request(Request("https://site.example/x"))]
+            return results, held, other
+        finally:
+            await mw.close()
+
+    (first, blocked), held, other = asyncio.run(go())
+    assert held > 0 and other == 0.0  # the engine serves other sites meanwhile
+    assert first is None  # not a fake 403: the page is fetched once robots.txt could be read
+    assert blocked is not None and not blocked.request.meta.get("robots_unreachable")
+    assert len(seen) == 3
+
+
+def test_robots_failure_gives_up_after_its_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _robots(monkeypatch, lambda r: httpx.Response(500))
+    [blocked] = _ask(
+        RobotsTxtMiddleware(robots_retries=2, robots_retry_delay=0.001), "https://site.example/a"
+    )
+    assert blocked is not None and blocked.request.meta["robots_unreachable"] is True
+    assert len(seen) == 3  # the first try and two retries, then RFC 9309: disallow all
+
+
+def test_robots_keeps_rules_it_read_while_a_refresh_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([httpx.Response(200, text="User-agent: *\nDisallow: /x\n"), httpx.Response(503)])
+    _robots(monkeypatch, lambda r: next(answers))
+    mw = RobotsTxtMiddleware(max_age=0, robots_retry_delay=60)
+    a, x = _ask(mw, "https://site.example/a", "https://site.example/x")
+    assert a is None and x is not None and not x.request.meta.get("robots_unreachable")
+
+
+# --- HttpCacheMiddleware ---------------------------------------------------------------------
+
+
+def _cached_crawl(tmp: Any, cache: Any, url: str = "https://site.example/") -> Response | None:
+    """One request through [cache, default headers] as the engine runs them; returns a cache hit."""
+
+    async def go() -> Response | None:
+        headers = DefaultHeadersMiddleware()
+        request = Request(url)
+        hit = await cache.process_request(request)
+        if hit is not None:
+            return hit
+        await headers.process_request(request)  # fills Accept-Language after the lookup
+        response = Response(url, 200, {"Content-Type": "text/html"}, b"page", request)
+        await cache.process_response(request, response)
+        cache.release(request)
+        return None
+
+    return asyncio.run(go())
+
+
+def test_cache_vary_on_a_default_header_hits(tmp_path: Any) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    cache = HttpCacheMiddleware(tmp_path, vary=["accept-language"])
+    assert _cached_crawl(tmp_path, cache) is None
+    hit = _cached_crawl(tmp_path, cache)
+    assert hit is not None and hit.body == b"page" and hit.request.meta["cached"] is True
+    assert cache._paths == {}
+
+
+def test_a_failed_cache_write_keeps_the_response(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    cache = HttpCacheMiddleware(tmp_path)
+
+    def full(*args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cache, "_write", full)
+    request = Request("https://site.example/")
+    response = Response(request.url, 200, {}, b"page", request)
+    assert asyncio.run(cache.process_response(request, response)) is response
+
+
+def test_concurrent_cache_writes_do_not_collide(tmp_path: Any) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    cache = HttpCacheMiddleware(tmp_path)
+    request = Request("https://site.example/")
+
+    async def go() -> None:
+        responses = [Response(request.url, 200, {}, b"page%d" % i, request) for i in range(20)]
+        await asyncio.gather(*(cache.process_response(request, r) for r in responses))
+
+    asyncio.run(go())
+    files = [p.name for p in tmp_path.rglob("*") if p.is_file()]
+    assert files == [cache.path_for(request).name]  # no temporary file left behind
+
+
+def test_expired_cache_entries_are_deleted(tmp_path: Any) -> None:
+    from otakrawl.downloader import HttpCacheMiddleware
+
+    cache = HttpCacheMiddleware(tmp_path, expiration=60)
+    request = Request("https://site.example/")
+    path = cache.path_for(request)
+    HttpCacheMiddleware._write(
+        path, {"time": 0, "url": request.url, "status": 200, "headers": {}, "body": ""}
+    )
+    assert asyncio.run(cache.process_request(request)) is None
+    assert not path.exists()

@@ -27,11 +27,13 @@ All fetchers implement `BaseFetcher`: `await fetch(request) -> Response` and `aw
   `skipped_too_large` or `skipped_content_type` in its stats, not as errors.
 - **`BrowserFetcher(headless=True, wait_selector=None, block_resources=True, idle_timeout_ms=10_000)`**:
   renders pages in headless Chromium through Playwright. Images, media and fonts are skipped by
-  default; `wait_selector` waits for an element before the page counts as ready.
+  default; `wait_selector` waits for an element before the page counts as ready. The request's headers go only with requests to its own origin, never to
+  third-party scripts or trackers the page loads.
 - **`FetcherRouter(http=None, browser=None, auto_escalate=True)`**: sends each request to the
-  fetcher named in `request.fetcher`. A GET whose HTTP response is a `403`/`503` or a near-empty
-  JavaScript shell is fetched again in the browser, and `request.meta["escalated"]` is set. A
-  `429` is never escalated: the polite answer is to slow down. The browser starts only when first
+  fetcher named in `request.fetcher`. A GET whose HTTP response is an HTML `403`, a `503` that is a
+  known bot-challenge page, or a near-empty `2xx` JavaScript shell is fetched again in the browser,
+  and `request.meta["escalated"]` is set. A `429` or a plain `503` is never escalated: the polite
+  answer is to slow down and retry. Nor is a redirect, which Chromium would follow unchecked. The browser starts only when first
   needed; if Playwright is not installed, escalation turns itself off.
 
 ## Downloader middlewares
@@ -57,19 +59,23 @@ Built in:
   `DEFAULT_USER_AGENT` (`otakrawl/<version> (+https://github.com/HilthonTT/otakrawl)`), so site
   owners can see who is crawling. `rotate=True` (or `rotate_user_agents = True` on a spider) picks
   a common browser identity per request instead; use it only where the site allows it.
-- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0)`**: downloads each
+- **`RobotsTxtMiddleware(agent="*", unreachable_retry=300.0, max_age=86400.0, robots_retries=3, robots_retry_delay=5.0)`**: downloads each
   site's `robots.txt` once per `max_age` seconds (24 hours, the most RFC 9309 allows), with the
   crawler's User-Agent, and answers disallowed requests with a synthetic `403` and
   `meta["robots_blocked"] = True`, without contacting the site. `Content-Signal` lines (such as
   `ai-train=no`) end up in `meta["content_signal"]`. As RFC 9309 asks, a `robots.txt` answering
-  `4xx` means no rules, while a `5xx`, a `429` or a network error disallows the whole site
-  (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
+  `4xx` means no rules. A `5xx`, a `429` or a network error first holds the site's requests back
+  (workers serve other sites meanwhile) and asks for `robots.txt` again after
+  `robots_retry_delay` seconds, doubling, up to `robots_retries` times; only then is the whole
+  site disallowed (`meta["robots_unreachable"] = True`) until `robots.txt` is asked for again
   `unreachable_retry` seconds later. A `Crawl-delay` (or `Request-rate`) for the agent goes in
   `meta["crawl_delay"]`, and `AutoThrottleMiddleware` never contacts the host more often.
 - **`HttpCacheMiddleware(directory=".otakrawl_cache", expiration=86400, statuses=None, vary=(), cache_private=False)`**:
   keeps `2xx` responses on disk, keyed by method, canonical URL and body, and answers repeats
   from there with `meta["cached"] = True`. `vary=["accept-language"]` adds those request headers
-  to the key. Requests with an `Authorization` or `Cookie` header are not cached unless
+  to the key; the key is fixed when the request is looked up, so a header that
+  `DefaultHeadersMiddleware` fills in later still hits. Expired entries are deleted when found, and
+  a failed write (a full disk) is logged without losing the page. Requests with an `Authorization` or `Cookie` header are not cached unless
   `cache_private=True`. Meant for developing spiders; off unless you add it or pass `cache_dir` to
   the engine. For `vary` or `cache_private`, put your own instance first in `middlewares`.
 - **`AutoThrottleMiddleware(start_delay=1.0, min_delay=0.25, max_delay=30.0, site_delays=None)`**:

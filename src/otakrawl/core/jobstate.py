@@ -17,6 +17,8 @@ from .spider import Spider
 log = logging.getLogger(__name__)
 
 STATE_VERSION = 1
+#: Unsaveable requests named one by one in the log; past this, only their number.
+_NAMED_LOSSES = 10
 
 
 def _method_name(fn: Callable[..., Any] | None, spider: Spider) -> str | None:
@@ -29,17 +31,31 @@ def _method_name(fn: Callable[..., Any] | None, spider: Spider) -> str | None:
     return name
 
 
-def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
-    """A JSON-ready copy of ``request``, or ``None`` if it cannot be saved.
+def _jsonable(value: Any) -> Any:
+    """``value`` with sets, frozensets and tuples (at any depth) turned into lists."""
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        items = [_jsonable(v) for v in value]
+        try:
+            return sorted(items)  # a stable file for a stable set
+        except TypeError:
+            return items
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return value
 
-    Only callbacks and errbacks that are methods of ``spider`` can be saved
-    (by name), and ``meta`` must be JSON-serialisable.
-    """
+
+def _request_data(request: Request, spider: Spider) -> tuple[dict[str, Any] | None, str]:
+    """A JSON-ready copy of ``request``, or ``None`` and the reason it cannot be saved."""
     try:
         callback = _method_name(request.callback, spider)
+    except ValueError:
+        return None, f"its callback {request.callback!r} is not a method of the spider"
+    try:
         errback = _method_name(request.errback, spider)
     except ValueError:
-        return None
+        return None, f"its errback {request.errback!r} is not a method of the spider"
     data = {
         "url": request.url,
         "callback": callback,
@@ -47,7 +63,7 @@ def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
         "method": request.method,
         "headers": request.headers,
         "body": base64.b64encode(request.body).decode("ascii") if request.body is not None else None,
-        "meta": request.meta,
+        "meta": _jsonable(request.meta),
         "priority": request.priority,
         "depth": request.depth,
         "dont_filter": request.dont_filter,
@@ -55,9 +71,19 @@ def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
     }
     try:
         json.dumps(data)
-    except (TypeError, ValueError):
-        return None
-    return data
+    except (TypeError, ValueError) as exc:
+        return None, f"its meta is not JSON ({exc})"
+    return data, ""
+
+
+def request_to_dict(request: Request, spider: Spider) -> dict[str, Any] | None:
+    """A JSON-ready copy of ``request``, or ``None`` if it cannot be saved.
+
+    Only callbacks and errbacks that are methods of ``spider`` can be saved
+    (by name), and ``meta`` must be JSON-serialisable once sets, frozensets and
+    tuples are turned into lists (they come back as lists).
+    """
+    return _request_data(request, spider)[0]
 
 
 def request_from_dict(data: dict[str, Any], spider: Spider) -> Request:
@@ -134,10 +160,18 @@ class JobState:
 
         ``pipelines`` holds each pipeline's state; one that is not JSON is saved as ``None``.
         """
-        saved = [d for d in (request_to_dict(r, self.spider) for r in requests) if d is not None]
-        lost = len(requests) - len(saved)
-        if lost:
-            log.warning("%d request(s) have a callback or meta that cannot be saved; they are lost", lost)
+        saved: list[dict[str, Any]] = []
+        lost = 0
+        for request in requests:
+            data, reason = _request_data(request, self.spider)
+            if data is not None:
+                saved.append(data)
+                continue
+            lost += 1
+            if lost <= _NAMED_LOSSES:
+                log.warning("Cannot save %s to resume later: %s; it is lost", request.url, reason)
+        if lost > _NAMED_LOSSES:
+            log.warning("%d request(s) in all could not be saved and are lost", lost)
         states: list[Any] = []
         for i, state in enumerate(pipelines or []):
             try:

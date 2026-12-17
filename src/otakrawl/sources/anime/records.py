@@ -405,6 +405,14 @@ def from_kitsu(d: dict[str, Any], included: Iterable[dict[str, Any]] = ()) -> Me
     )
 
 
+def _join(base: str, href: str) -> str | None:
+    """``urljoin``, or None for a malformed link such as ``http://[oops/`` (it raises ValueError)."""
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return None
+
+
 def from_structured(data: dict[str, Any], url: str, kind: str | None = None) -> MediaRecord | None:
     """Build a record from :func:`~otakrawl.parsing.structured.structured_data` output.
 
@@ -440,7 +448,7 @@ def from_structured(data: dict[str, Any], url: str, kind: str | None = None) -> 
         studios=_names(obj.get("productionCompany")),
         authors=_names(obj.get("author")) + _names(obj.get("creator")),
         # Pages often give root-relative image paths.
-        cover_url=urljoin(url, image) if isinstance(image, str) else None,
+        cover_url=_join(url, image) if isinstance(image, str) else None,
         url=obj.get("url") or url,
     )
 

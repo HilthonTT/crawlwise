@@ -14,11 +14,27 @@ class FetcherRouter(BaseFetcher):
     """Chooses a fetcher per request and escalates to the browser when HTTP is not enough.
 
     Escalation happens only for GET requests whose response is an HTML page that
-    looks like a bot-challenge (403/503) or an empty JavaScript shell. API errors
-    are not escalated: a browser would wrap the JSON in HTML. 429 is not escalated:
-    the polite answer is to slow down (AutoThrottle and Retry do). If the
-    browser fails, the HTTP response is kept.
+    looks like a bot-challenge (any 403, or a 503 that is a known challenge page)
+    or a 2xx that is an empty JavaScript shell. API errors are not escalated: a
+    browser would wrap the JSON in HTML. 429 and a plain 503 are not escalated:
+    the polite answer is to slow down and try later (AutoThrottle and Retry do).
+    Redirects (3xx) are never escalated: Chromium would follow them itself, past
+    the checks the engine makes on every hop. If the browser fails, the HTTP
+    response is kept.
     """
+
+    #: Lower-case text found in the bot-challenge pages of common protection services.
+    CHALLENGE_MARKERS: tuple[str, ...] = (
+        "cf-chl",  # Cloudflare
+        "challenge-platform",
+        "cf-browser-verification",
+        "checking your browser",
+        "just a moment...",
+        "ddos-guard",
+        "_incapsula_resource",  # Imperva
+        "sucuri website firewall",
+        "enable javascript and cookies to continue",
+    )
 
     def __init__(
         self, http: BaseFetcher | None = None, browser: BaseFetcher | None = None, auto_escalate: bool = True
@@ -34,13 +50,25 @@ class FetcherRouter(BaseFetcher):
             self._browser = BrowserFetcher()
         return self._browser
 
-    @staticmethod
-    def looks_empty(resp: Response) -> bool:
+    @classmethod
+    def looks_like_challenge(cls, resp: Response) -> bool:
+        """Whether an HTML response is the challenge page of a bot-protection service."""
+        if (resp.header("cf-mitigated") or "").lower() == "challenge":
+            return True
+        text = resp.text.lower()
+        return any(marker in text for marker in cls.CHALLENGE_MARKERS)
+
+    @classmethod
+    def looks_empty(cls, resp: Response) -> bool:
         """Heuristic for 'blocked or needs JavaScript' (HTML pages only)."""
         if not resp.is_html:
             return False
-        if resp.status in (403, 503):
+        if resp.status == 403:
             return True
+        if resp.status == 503:  # usually an overloaded server: Retry handles it
+            return cls.looks_like_challenge(resp)
+        if not 200 <= resp.status < 300:  # a redirect, or an error page with scripts
+            return False
         text = resp.text.lower()
         return len(text) < 2_000 and ("<script" in text or "enable javascript" in text)
 

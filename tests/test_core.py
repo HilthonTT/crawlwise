@@ -13,6 +13,7 @@ import pytest
 
 from otakrawl import mapper
 from otakrawl.core import Engine, Item, Request, Spider
+from otakrawl.downloader import FetcherRouter
 
 from .conftest import FakeFetcher, html_reply, offline, run_spider
 
@@ -673,7 +674,7 @@ def test_clean_text_and_dedupe_pipelines() -> None:
         ]
 
     cleaned, first, repeat, url_first, url_repeat = asyncio.run(go())
-    assert cleaned == {"title": "Frieren Beyond", "n": 1}
+    assert cleaned == {"title": "Frieren\n  Beyond", "n": 1}  # lines (and indentation) are kept
     assert first is not None and repeat is None
     assert url_first is not None and url_repeat is None
     restored = DedupePipeline()
@@ -699,3 +700,123 @@ def test_redirect_hops_are_filtered_but_not_counted_against_max_pages() -> None:
     assert scheduler.scheduled == 1
     assert not scheduler.enqueue(Request("https://site.example/new", meta={"redirect_times": 1}))
     assert not scheduler.enqueue(Request("https://site.example/other"))
+
+
+# --- robustness: pipelines, shutdown, job state, checkpoints, scheduler ------------------------
+
+
+def test_clean_text_keeps_markdown_lines_and_recurses() -> None:
+    from otakrawl.pipelines import CleanTextPipeline
+
+    md = "# Title  \r\n\r\nSome   text\there.\n\n\n\n- one\n  - nested\t \n\n    code  block\n"
+
+    async def go() -> list[Any]:
+        return [
+            await CleanTextPipeline().process_item(Item(md=md, tags=[" a  b ", {"x": "c \n\n\n\nd"}], n=1)),
+            await CleanTextPipeline(fields=["a"]).process_item(Item(a=" x  y ", b=" x  y ")),
+            await CleanTextPipeline(exclude=["b"]).process_item(Item(a=" x  y ", b=" x  y ")),
+        ]
+
+    everything, only, but = asyncio.run(go())
+    assert everything["md"] == "# Title\n\nSome text here.\n\n- one\n  - nested\n\n    code block"
+    assert everything["tags"] == ["a b", {"x": "c\n\nd"}] and everything["n"] == 1
+    assert only == {"a": "x y", "b": " x  y "} and but == {"a": "x y", "b": " x  y "}
+
+
+def test_dedupe_by_keys_passes_items_without_them() -> None:
+    from otakrawl.pipelines import DedupePipeline
+
+    class NoIds(Pages):
+        def parse(self, response: Any) -> Any:
+            yield {"title": "no id"}
+            yield {"title": "no id either", "id": None}
+
+    items, engine = run_spider(NoIds(), FakeFetcher(_page), pipelines=[DedupePipeline(keys=["id"])])
+    assert len(items) == 2 and engine.stats["dedupe_missing_keys"] == 2
+    standalone = DedupePipeline(keys=["id", "site"])  # no engine, no stats: logged instead
+    assert asyncio.run(standalone.process_item(Item(id=1))) is not None
+    assert asyncio.run(standalone.process_item(Item(id=1))) is not None
+
+
+def test_workers_have_stopped_before_anything_is_closed() -> None:
+    from otakrawl.downloader import BaseMiddleware
+
+    events: list[str] = []
+    stuck = asyncio.Event()
+
+    class Records(BaseMiddleware):
+        def release(self, request: Request) -> None:
+            events.append("release")
+
+        async def close(self) -> None:
+            events.append("close")
+
+    class Hangs(FakeFetcher):
+        async def fetch(self, request: Any) -> Any:
+            stuck.set()
+            await asyncio.Event().wait()
+
+    async def go() -> None:
+        engine = Engine(Pages(), middlewares=[Records()], fetcher=FetcherRouter(http=Hangs(_page)))
+        task = asyncio.create_task(engine.run())
+        await stuck.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert events == ["release", "close"]
+
+
+def test_meta_sets_survive_a_saved_job(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from otakrawl.core.jobstate import JobState
+
+    meta = {"handle_statuses": frozenset({404, 410}), "pair": (1, 2), "nested": {"s": {"b", "a"}}}
+    state = JobState(tmp_path, Pages())
+    with caplog.at_level("WARNING"):
+        lost = state.save(
+            [
+                Request("https://site.example/1", meta=meta),
+                Request("https://site.example/x", meta={"o": object()}),
+            ],
+            set(),
+            2,
+        )
+    assert lost == 1
+    assert any(
+        "https://site.example/x" in r.getMessage() and "meta" in r.getMessage() for r in caplog.records
+    )
+    saved = state.load()
+    assert saved is not None and len(saved.requests) == 1
+    assert saved.requests[0].meta == {
+        "handle_statuses": [404, 410],
+        "pair": [1, 2],
+        "nested": {"s": ["a", "b"]},
+    }
+
+    # Resumed, the list still lets the 404 through to the callback.
+    items, _ = run_spider(Pages(), FakeFetcher(lambda r: html_reply("gone", 404)), job_dir=tmp_path)
+    assert [i["n"] for i in items] == [1]
+
+
+def test_malformed_links_are_refused_not_fatal() -> None:
+    from otakrawl.core import Response
+
+    page = Request("https://site.example/")
+    with pytest.raises(ValueError, match=r"http://\[oops/"):
+        page.follow("http://[oops/")
+    response = Response(page.url, 200, {"Content-Type": "text/html"}, b"<p>hi</p>", page)
+    with pytest.raises(ValueError, match=r"\[oops"):
+        response.follow("http://[oops/")
+
+    class Sloppy(Spider):
+        start_urls = ["https://site.example/0"]
+
+        def parse(self, response: Any) -> Any:
+            yield Request("http://[oops/")  # built by hand, never followed
+            yield {"ok": True}
+            yield Request("https://site.example:bad/")
+
+    items, engine = run_spider(Sloppy(), FakeFetcher(_page))
+    assert items == [{"ok": True}]
+    assert engine.stats["invalid_urls"] == 2 and engine.stats["errors"] == 0

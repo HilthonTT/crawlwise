@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import logging
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from .models import Request, url_host
+from .models import Request, canonicalize_url, url_host
+
+log = logging.getLogger(__name__)
 
 _Entry = tuple[int, int, Request]
 
@@ -37,6 +40,8 @@ class Scheduler:
     Requests are kept in one queue per site (``host[:port]``), so that
     :meth:`next_ready` can skip a site that must not be contacted yet and serve
     the best request of another one, instead of making a worker wait in line.
+
+    A request whose URL cannot be parsed is refused and counted in :attr:`invalid_urls`.
     """
 
     def __init__(
@@ -53,6 +58,8 @@ class Scheduler:
         )
         self.max_pages = max_pages
         self.scheduled = 0
+        #: Requests refused because their URL could not be parsed.
+        self.invalid_urls = 0
 
     def _domain_ok(self, url: str) -> bool:
         if not self.allowed_domains:
@@ -66,7 +73,17 @@ class Scheduler:
         counted = not is_retry and not request.meta.get("redirect_times")
         if counted and self.max_pages is not None and self.scheduled >= self.max_pages:
             return False
-        if request.depth > self.max_depth or not self._domain_ok(request.url):
+        try:
+            # Everything below needs a parseable URL: refuse it here rather than fail later.
+            url_host(request.url)
+            canonicalize_url(request.url)
+            _ = urlsplit(request.url).port  # a port that is not a number
+            domain_ok = self._domain_ok(request.url)
+        except ValueError as exc:
+            self.invalid_urls += 1
+            log.warning("Dropping a request with a malformed URL %r: %s", request.url, exc)
+            return False
+        if request.depth > self.max_depth or not domain_ok:
             return False
         # A retry has the fingerprint of the attempt that failed: the filter would drop it.
         # A redirect hop has a new one, and must pass: a page already crawled is not fetched again.

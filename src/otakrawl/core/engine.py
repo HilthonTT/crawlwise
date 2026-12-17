@@ -58,7 +58,8 @@ class Engine:
             saved there; the next run with the same folder continues from that
             point instead of the start requests. A finished crawl clears it.
             Requests whose callback is not a method of the spider, or whose
-            ``meta`` is not JSON, cannot be saved. Pages that were being
+            ``meta`` is not JSON (sets and tuples are saved as lists), cannot be
+            saved. Pages that were being
             processed when the crawl stopped are fetched again on resume, so
             their items may come twice (a ``DedupePipeline`` removes them).
             Pipelines are told they are resumed (``JsonLinesPipeline``
@@ -147,29 +148,34 @@ class Engine:
         self._cond = asyncio.Condition()
         opened: list[Pipeline] = []
         started = finished = False
-        reporter: asyncio.Task[None] | None = None
+        background: list[asyncio.Task[None]] = []
         try:
             # Before the pipelines open: they need to know whether to continue their output.
             resumed = self._resume()
             for p in self.pipelines:
+                p.stats = self.stats
                 await p.open()
                 opened.append(p)
             if not resumed:
                 for req in self.spider.start_requests():
-                    self.scheduler.enqueue(req)
+                    self._schedule(req)
             started = True
             if self.progress_interval:
-                reporter = asyncio.create_task(self._report(self.progress_interval))
+                background.append(asyncio.create_task(self._report(self.progress_interval)))
             workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
             try:
                 await asyncio.gather(*workers)
             finally:
                 for w in workers:
                     w.cancel()
+                # Let them unwind (middlewares released) before anything is closed under them.
+                await asyncio.gather(*workers, return_exceptions=True)
             finished = True
         finally:
-            if reporter is not None:  # first: no progress line after the crawl is over
-                reporter.cancel()
+            # First: no progress line once the crawl is over.
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
             await self._shutdown(opened, started, finished)
         log.info("Finished %s:%s", self.spider.name, dict(self.stats))
         return self.items
@@ -245,8 +251,10 @@ class Engine:
         """
         # Requests waiting to be retried are lost when their timers are cancelled: take them first.
         delayed = list(self._delayed.values())
-        for task in list(self._delayed):
+        timers = list(self._delayed)
+        for task in timers:
             task.cancel()
+        await asyncio.gather(*timers, return_exceptions=True)
         self._delayed.clear()
 
         error: BaseException | None = None
@@ -407,7 +415,8 @@ class Engine:
         handled = (
             frozenset()
             if blocked
-            else self.spider.handle_statuses | set(request.meta.get("handle_statuses", ()))
+            # A list once a saved job is resumed: JSON has no sets.
+            else self.spider.handle_statuses | set(request.meta.get("handle_statuses") or ())
         )
         if response.status >= 400 and response.status not in handled:
             if request.meta.get("robots_unreachable"):
@@ -427,9 +436,17 @@ class Engine:
         async for output in self._iterate(callback(arg)):
             await self._handle_output(output)
 
+    def _schedule(self, request: Request) -> bool:
+        """Hand a request to the scheduler; count it if its URL is malformed."""
+        invalid = self.scheduler.invalid_urls
+        queued = self.scheduler.enqueue(request)
+        if self.scheduler.invalid_urls != invalid:
+            self.stats["invalid_urls"] += 1
+        return queued
+
     async def _enqueue(self, request: Request) -> bool:
         """Queue a request and wake an idle worker."""
-        if not self.scheduler.enqueue(request):
+        if not self._schedule(request):
             return False
         async with self._wake:
             self._wake.notify()

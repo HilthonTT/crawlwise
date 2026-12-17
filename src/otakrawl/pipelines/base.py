@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from ..core.models import Item
@@ -16,6 +17,10 @@ class Pipeline:
     #: ``True`` when this run continues a crawl that stopped early: append to
     #: outputs instead of starting them afresh.
     resumed: bool = False
+
+    #: The engine's stats counter, set by the engine before :meth:`open` (``None``
+    #: outside an engine): a pipeline may count what it does in it.
+    stats: Counter[str] | None = None
 
     async def open(self) -> None:
         """Called once before the crawl starts."""

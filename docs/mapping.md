@@ -18,5 +18,7 @@ urls = await map_site(
 indexes, adds the links on the start page, and returns up to `limit` sorted URLs of the same site.
 It is the fastest way to see what a site has before you crawl it. It keeps only the URLs that
 `robots.txt` allows, and maps nothing when `robots.txt` cannot be read (a `5xx`, a `429` or a
-network error). It stops downloading sitemaps once `limit` URLs are kept, so memory stays bounded
+network error). Sitemaps are read whatever their XML namespace, each once, only on the mapped
+site when an index lists them, and never past 50 MB uncompressed; links are taken from the start
+page only if it is a `2xx` HTML page. It stops downloading sitemaps once `limit` URLs are kept, so memory stays bounded
 on huge sites; the result is then the first `limit` URLs found, not the alphabetically first.

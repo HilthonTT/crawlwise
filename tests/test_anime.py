@@ -324,6 +324,19 @@ def test_lookup_refuses_mangadex_for_anime() -> None:
         asyncio.run(lookup("x", kind="anime", sources=["mangadex"]))
 
 
+def test_lookup_takes_a_single_source_name() -> None:
+    fetcher = FakeFetcher(_api)
+    records = asyncio.run(lookup("x", sources="jikan", **offline(fetcher)))
+    assert fetcher.urls and all("api.jikan.moe" in u for u in fetcher.urls)
+    assert [r["source"] for r in records] == ["jikan"]
+
+
+def test_structured_data_record_with_a_malformed_image() -> None:
+    data = {"json_ld": [{"@type": "TVSeries", "name": "Frieren", "image": "http://[oops/"}], "meta": {}}
+    record = from_structured(data, "https://site.example/anime/frieren")
+    assert record is not None and record["cover_url"] is None
+
+
 def test_lookup_reports_a_broken_source_and_keeps_the_rest(caplog: pytest.LogCaptureFixture) -> None:
     def handler(request: Request) -> tuple[int, str, Any]:
         return json_reply({}, status=500) if "jikan" in request.url else _api(request)
